@@ -1,0 +1,33 @@
+{
+  "name": "@local/solidworks-harness",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Plan and build SolidWorks parts from a DeepSeek Harness conversation.",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "lib",
+    "bridge",
+    "docs",
+    "examples",
+    "locale/*.json",
+    "icon.svg",
+    "cordis.patch.yml"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "dsh": "^0.3.0-rc.2"
+  },
+  "scripts": {
+    "test": "node --test ../tests/recipe.test.mjs ../tests/tools.test.mjs"
+  }
+}

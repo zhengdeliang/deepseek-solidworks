@@ -1,0 +1,11 @@
+# Copy this file to cordis.patch.yml and adjust the paths for your machine.
+# The real cordis.patch.yml is intentionally ignored by Git because it contains
+# local SolidWorks installation paths.
+- insert:
+    - id: solidworks-harness
+      name: '@local/solidworks-harness'
+      config:
+        outputRoot: models
+        solidworksExecutable: C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS\SLDWORKS.exe
+        partTemplate: C:\ProgramData\SOLIDWORKS\SOLIDWORKS 2023\templates\gb_part.prtdot
+        drawingTemplate: C:\ProgramData\SOLIDWORKS\SOLIDWORKS 2023\templates\gb_a3.drwdot

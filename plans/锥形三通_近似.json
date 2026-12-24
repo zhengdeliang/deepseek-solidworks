@@ -1,0 +1,195 @@
+{
+  "schema": 1,
+  "name": "锥形三通_近似",
+  "units": "mm",
+  "summary": "锥形三通修正版：支管按俯视图的约 70°、法兰端面 X≈44 重建；法兰是 Ø40 中心盘加 R10 双耳的凸包，支管根部壁厚 12、法兰厚 8。",
+  "assumptions": [
+    "主锥壳尺寸沿用：Ø125×8 底法兰、Ø90 锥体、壁厚 5、顶部 Ø35/Ø25 颈高 12、总高 85；顶部连接板厚度图上没有单独标，仍按 5 mm 假设。",
+    "支管法兰端面中心的 X≈44 mm 是从俯视图按 Ø125 底法兰比例量出的；图上没有直接标。端面中心高度 50 mm 是图上从底面到支管中心线的标注。",
+    "支管倾角约 70°（从水平线起算）是从俯视图里法兰孔的椭圆比例量出的，主剖面也一致；图上没有直接标角度。",
+    "法兰中心盘按 Ø40，外轮廓按 Ø40 中心圆加两只 R10 圆耳的凸包（切线圆弧过渡），不另做 Ø50 圆盘。法兰厚 8。",
+    "支管外圆按 Ø40；支管根部壁厚按 12、法兰厚按 8。支管根部壁厚 12 对应根部内孔比 Ø30 小：这里按外圆 Ø40、根部内孔 Ø16、从法兰端 8 mm 之后向根部锥形收小到 Ø16 处理。",
+    "支管轴线与锥壳外表面的交点约为沿支管轴线 19 mm；根部壁厚 12 放在这个根部位置。支管继续向内延伸到 u=40 mm，再用清理内腔切除伸进锥壳内腔的部分。",
+    "支管与锥壳外侧的根部不做圆角或相切过渡；主轴线和基准面位置都在绝对坐标里定义。"
+  ],
+  "parameters": {},
+  "planes": [
+    {
+      "id": "branch_face",
+      "label": "支管法兰面",
+      "origin": [44, 50, 0],
+      "u": [0, 0, 1],
+      "v": [-0.93969262, 0.34202014, 0]
+    },
+    {
+      "id": "branch_axis",
+      "label": "支管轴线面",
+      "origin": [44, 50, 0],
+      "u": [-0.34202014, -0.93969262, 0],
+      "v": [0.93969262, -0.34202014, 0]
+    }
+  ],
+  "features": [
+    {
+      "id": "body",
+      "label": "旋转壳体",
+      "kind": "revolve",
+      "operation": "boss",
+      "plane": { "base": "Front", "offset": 0 },
+      "profile": {
+        "type": "polygon",
+        "points": [
+          [12.5, 85],
+          [17.5, 85],
+          [17.5, 73],
+          [25, 73],
+          [45, 8],
+          [62.5, 8],
+          [62.5, 0],
+          [40, 0],
+          [20, 68],
+          [12.5, 68]
+        ]
+      },
+      "axis": { "direction": "v", "position": 0 },
+      "angle": 360
+    },
+    {
+      "id": "branch_tube",
+      "label": "支管管体",
+      "kind": "revolve",
+      "operation": "boss",
+      "plane": { "datum": "branch_axis" },
+      "profile": {
+        "type": "polygon",
+        "points": [
+          [0, 15],
+          [0, 20],
+          [40, 20],
+          [40, 8],
+          [19, 8],
+          [8, 15]
+        ]
+      },
+      "axis": { "direction": "u", "position": 0 },
+      "angle": 360
+    },
+    {
+      "id": "flange_plate",
+      "label": "法兰盘",
+      "kind": "extrude",
+      "operation": "boss",
+      "plane": { "datum": "branch_face" },
+      "profile": {
+        "type": "segments",
+        "items": [
+          {
+            "type": "arc",
+            "center": [0, 0],
+            "radius": 20,
+            "startAngle": 70.528779,
+            "endAngle": 109.471221,
+            "clockwise": false
+          },
+          {
+            "type": "line",
+            "from": [-6.66666667, 18.85618083],
+            "to": [-33.33333333, 9.42809042]
+          },
+          {
+            "type": "arc",
+            "center": [-30, 0],
+            "radius": 10,
+            "startAngle": 109.471221,
+            "endAngle": 250.528779,
+            "clockwise": false
+          },
+          {
+            "type": "line",
+            "from": [-33.33333333, -9.42809042],
+            "to": [-6.66666667, -18.85618083]
+          },
+          {
+            "type": "arc",
+            "center": [0, 0],
+            "radius": 20,
+            "startAngle": 250.528779,
+            "endAngle": 289.471221,
+            "clockwise": false
+          },
+          {
+            "type": "line",
+            "from": [6.66666667, -18.85618083],
+            "to": [33.33333333, -9.42809042]
+          },
+          {
+            "type": "arc",
+            "center": [30, 0],
+            "radius": 10,
+            "startAngle": 289.471221,
+            "endAngle": 70.528779,
+            "clockwise": false
+          },
+          {
+            "type": "line",
+            "from": [33.33333333, 9.42809042],
+            "to": [6.66666667, 18.85618083]
+          }
+        ]
+      },
+      "depth": 8,
+      "direction": "forward"
+    },
+    {
+      "id": "flange_center_hole",
+      "label": "法兰中心孔",
+      "kind": "hole",
+      "plane": { "datum": "branch_face" },
+      "positions": [[0, 0]],
+      "diameter": 30,
+      "depth": 8,
+      "direction": "forward"
+    },
+    {
+      "id": "flange_holes",
+      "label": "法兰孔",
+      "kind": "hole",
+      "plane": { "datum": "branch_face" },
+      "positions": [[-30, 0], [30, 0]],
+      "diameter": 7,
+      "depth": 8,
+      "direction": "forward"
+    },
+    {
+      "id": "clear_cavity",
+      "label": "清理内腔",
+      "kind": "revolve",
+      "operation": "cut",
+      "plane": { "base": "Front", "offset": 0 },
+      "profile": {
+        "type": "polygon",
+        "points": [
+          [0, 0],
+          [40, 0],
+          [20, 68],
+          [12.5, 68],
+          [12.5, 85],
+          [0, 85]
+        ]
+      },
+      "axis": { "direction": "v", "position": 0 },
+      "angle": 360
+    }
+  ],
+  "checks": {
+    "bodyCount": 1,
+    "bbox": { "min": [-62.5, 0, -62.5], "max": [62.8, 85, 62.5] },
+    "bboxTolerance": 0.1,
+    "volume": 182539.77,
+    "volumeTolerance": 0.01
+  },
+  "outputs": {
+    "formats": ["step", "stl", "pdf"],
+    "overwrite": false
+  }
+}

@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "name": "斜面试件",
+  "units": "mm",
+  "summary": "60×60×10 底板上，在 45° 自定义基准面上建一个 Ø10 斜凸台。",
+  "assumptions": [
+    "示例件：自定义基准面用原点 [0,5,0]、u=[1,0,0]、v=[0,0.70710678,-0.70710678]，法向是 u×v。"
+  ],
+  "planes": [
+    {
+      "id": "tilt45",
+      "label": "45度测试面",
+      "origin": [0, 5, 0],
+      "u": [1, 0, 0],
+      "v": [0, 0.70710678, -0.70710678]
+    }
+  ],
+  "features": [
+    {
+      "id": "base",
+      "label": "测试底板",
+      "kind": "extrude",
+      "operation": "boss",
+      "plane": { "base": "Top", "offset": 0 },
+      "profile": {
+        "type": "rectangle",
+        "center": [0, 0],
+        "width": 60,
+        "height": 60
+      },
+      "depth": 10,
+      "direction": "forward"
+    },
+    {
+      "id": "tilt_boss",
+      "label": "斜面试凸台",
+      "kind": "extrude",
+      "operation": "boss",
+      "plane": { "datum": "tilt45" },
+      "profile": {
+        "type": "circle",
+        "center": [0, 0],
+        "diameter": 10
+      },
+      "depth": 30,
+      "direction": "forward"
+    }
+  ],
+  "checks": {
+    "bodyCount": 1
+  },
+  "outputs": {
+    "formats": ["step", "stl"],
+    "overwrite": false
+  }
+}

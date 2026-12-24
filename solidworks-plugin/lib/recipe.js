@@ -1,0 +1,881 @@
+import crypto from 'node:crypto';
+
+export class RecipeError extends Error {
+  constructor(issues) {
+    const list = Array.isArray(issues) ? issues : [String(issues)];
+    super(`建模配方有 ${list.length} 处问题：\n${list.map((item) => `- ${item}`).join('\n')}`);
+    this.name = 'RecipeError';
+    this.issues = list;
+  }
+}
+
+const ID_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const PARAM_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const PLANE_BASES = new Set(['Front', 'Top', 'Right']);
+const AXES = new Set(['X', 'Y', 'Z']);
+const FORMATS = new Set(['step', 'stl', 'pdf']);
+const FEATURE_KINDS = new Set([
+  'extrude', 'revolve', 'hole', 'fillet', 'pattern_linear', 'pattern_circular',
+]);
+const FEATURE_KEYS = {
+  extrude: ['id', 'label', 'kind', 'operation', 'plane', 'profile', 'depth', 'through', 'direction'],
+  revolve: ['id', 'label', 'kind', 'operation', 'plane', 'profile', 'axis', 'angle', 'direction'],
+  hole: ['id', 'label', 'kind', 'plane', 'positions', 'diameter', 'depth', 'through', 'direction'],
+  fillet: ['id', 'label', 'kind', 'radius', 'edges'],
+  pattern_linear: ['id', 'label', 'kind', 'features', 'direction', 'count', 'spacing'],
+  pattern_circular: ['id', 'label', 'kind', 'features', 'axis', 'count'],
+};
+const EDGE_KEYS = ['feature', 'direction', 'circular', 'diameter', 'expect'];
+
+function isRecord(value) {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function finiteNumber(value, where, ctx) {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  ctx.error(where, '必须是有限数字');
+  return 0;
+}
+
+function positiveNumber(value, where, ctx) {
+  const n = finiteNumber(value, where, ctx);
+  if (n <= 0) ctx.error(where, '必须大于 0');
+  return n;
+}
+
+function integer(value, where, ctx) {
+  const n = finiteNumber(value, where, ctx);
+  if (!Number.isInteger(n)) ctx.error(where, '必须是整数');
+  return n;
+}
+
+function boolean(value, where, ctx) {
+  if (typeof value !== 'boolean') {
+    ctx.error(where, '必须是 true 或 false');
+    return false;
+  }
+  return value;
+}
+
+function nonEmptyString(value, where, ctx, max = 500) {
+  if (typeof value !== 'string' || value.trim() === '') {
+    ctx.error(where, '不能为空');
+    return '';
+  }
+  if (value.length > max) ctx.error(where, `不能超过 ${max} 个字符`);
+  return value.trim();
+}
+
+function checkKeys(value, allowed, where, ctx) {
+  for (const key of Object.keys(value)) {
+    if (!allowed.includes(key)) ctx.error(`${where}.${key}`, '不支持的字段');
+  }
+}
+
+function point2(value, where, ctx) {
+  if (!Array.isArray(value) || value.length !== 2) {
+    ctx.error(where, '必须是两个数的数组');
+    return [0, 0];
+  }
+  return [
+    finiteNumber(value[0], `${where}[0]`, ctx),
+    finiteNumber(value[1], `${where}[1]`, ctx),
+  ];
+}
+
+function point3(value, where, ctx) {
+  if (!Array.isArray(value) || value.length !== 3) {
+    ctx.error(where, '必须是三个数的数组');
+    return [0, 0, 0];
+  }
+  return value.map((item, index) => finiteNumber(item, `${where}[${index}]`, ctx));
+}
+
+function numberRef(value, where, ctx) {
+  if (typeof value === 'string') {
+    if (!value.startsWith('$') || !PARAM_PATTERN.test(value.slice(1))) {
+      ctx.error(where, '字符串只能写成 $参数名 的形式');
+      return 0;
+    }
+    const name = value.slice(1);
+    if (!Object.hasOwn(ctx.parameters, name)) {
+      ctx.error(where, `引用了不存在的参数 $${name}`);
+      return 0;
+    }
+    return ctx.parameters[name];
+  }
+  return finiteNumber(value, where, ctx);
+}
+
+function positiveRef(value, where, ctx) {
+  const n = numberRef(value, where, ctx);
+  if (n <= 0) ctx.error(where, '必须大于 0');
+  return n;
+}
+
+function resolveVec2(value, where, ctx) {
+  if (!Array.isArray(value) || value.length !== 2) {
+    ctx.error(where, '必须是两个数的数组');
+    return [0, 0];
+  }
+  return [
+    numberRef(value[0], `${where}[0]`, ctx),
+    numberRef(value[1], `${where}[1]`, ctx),
+  ];
+}
+
+function resolveVec3(value, where, ctx) {
+  if (!Array.isArray(value) || value.length !== 3) {
+    ctx.error(where, '必须是三个数的数组');
+    return [0, 0, 0];
+  }
+  return value.map((item, index) => numberRef(item, `${where}[${index}]`, ctx));
+}
+
+function validateUnit(value, where, ctx) {
+  if (typeof value !== 'string') {
+    ctx.error(where, '必须是 mm');
+    return 'mm';
+  }
+  if (value !== 'mm') ctx.error(where, '第一版只支持 mm');
+  return value;
+}
+
+function validateRecipeName(value, ctx) {
+  if (typeof value !== 'string' || value.trim() === '') {
+    ctx.error('name', '不能为空');
+    return '';
+  }
+  const name = value.trim();
+  if (name.length > 60) ctx.error('name', '不能超过 60 个字符');
+  if (name === '.' || name === '..' || name.startsWith('.')) {
+    ctx.error('name', '不能以点开头');
+  }
+  if (/[<>:"\/\\|?*\u0000-\u001F]/.test(name)) {
+    ctx.error('name', '不能包含 Windows 文件名禁用字符 < > : " / \\ | ? * 或控制字符');
+  }
+  if (/[. ]$/.test(name)) ctx.error('name', '不能以点或空格结尾');
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i.test(name)) {
+    ctx.error('name', '不能使用 Windows 保留设备名');
+  }
+  return name;
+}
+
+function validatePlane(value, where, ctx) {
+  if (!isRecord(value)) {
+    ctx.error(where, '必须是 { base, offset } 或 { datum } 对象');
+    return { base: 'Top', offset: 0 };
+  }
+  if (Object.hasOwn(value, 'datum')) {
+    checkKeys(value, ['datum'], where, ctx);
+    if (typeof value.datum !== 'string' || !ctx.planeIds.has(value.datum)) {
+      ctx.error(`${where}.datum`, '必须引用顶层 planes 里定义的自定义基准面 id');
+    }
+    return { datum: value.datum };
+  }
+  checkKeys(value, ['base', 'offset'], where, ctx);
+  if (!PLANE_BASES.has(value.base)) {
+    ctx.error(`${where}.base`, '只能是 Front、Top 或 Right');
+  }
+  const offset = value.offset === undefined ? 0 : numberRef(value.offset, `${where}.offset`, ctx);
+  return { base: value.base, offset };
+}
+
+function validateCustomPlanes(rawPlanes, ctx) {
+  if (rawPlanes === undefined) return [];
+  if (!Array.isArray(rawPlanes)) {
+    ctx.error('planes', '必须是数组');
+    return [];
+  }
+  const planes = [];
+  rawPlanes.forEach((item, index) => {
+    const at = `planes[${index}]`;
+    if (!isRecord(item)) {
+      ctx.error(at, '必须是对象');
+      return;
+    }
+    checkKeys(item, ['id', 'label', 'origin', 'u', 'v'], at, ctx);
+    if (typeof item.id !== 'string' || !ID_PATTERN.test(item.id)) {
+      ctx.error(`${at}.id`, '只能由字母、数字、下划线组成，且不能以数字开头');
+    } else if (ctx.planeIds.has(item.id)) {
+      ctx.error(`${at}.id`, `id ${JSON.stringify(item.id)} 重复`);
+    }
+    let label = '';
+    if (typeof item.label !== 'string' || item.label.trim() === '') {
+      ctx.error(`${at}.label`, '必须给基准面的中文显示名 label，例如「支管法兰面」');
+    } else {
+      label = item.label.trim();
+      if (label.length > 40) ctx.error(`${at}.label`, '不能超过 40 个字符');
+      if (/[@\r\n\t]/.test(label)) ctx.error(`${at}.label`, '不能包含 @ 或控制字符');
+      if (ctx.featureLabels.has(label)) ctx.error(`${at}.label`, `label ${JSON.stringify(label)} 重复`);
+      ctx.featureLabels.add(label);
+    }
+    const origin = resolveVec3(item.origin, `${at}.origin`, ctx);
+    const u = resolveVec3(item.u, `${at}.u`, ctx);
+    const v = resolveVec3(item.v, `${at}.v`, ctx);
+    const ul = Math.hypot(...u);
+    const vl = Math.hypot(...v);
+    const dot = u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+    if (Math.abs(ul - 1) > 1e-3 || Math.abs(vl - 1) > 1e-3) {
+      ctx.error(`${at}.u`, 'u 和 v 必须是单位向量（长度都等于 1）');
+    }
+    if (Math.abs(dot) > 1e-3) {
+      ctx.error(`${at}.u`, 'u 和 v 必须正交（点积为 0）');
+    }
+    if (typeof item.id === 'string' && ID_PATTERN.test(item.id) && !ctx.planeIds.has(item.id)) {
+      ctx.planeIds.add(item.id);
+      planes.push({ id: item.id, label, origin, u, v });
+    }
+  });
+  return planes;
+}
+
+function arcEndpoints(center, radius, startAngle, endAngle) {
+  const toPoint = (angle) => {
+    const rad = (angle * Math.PI) / 180;
+    return [center[0] + radius * Math.cos(rad), center[1] + radius * Math.sin(rad)];
+  };
+  return [toPoint(startAngle), toPoint(endAngle)];
+}
+
+function nearlyEqual(a, b) {
+  return Math.abs(a - b) <= 1e-5;
+}
+
+function samePoint(a, b) {
+  return nearlyEqual(a[0], b[0]) && nearlyEqual(a[1], b[1]);
+}
+
+function validateSegments(items, where, ctx) {
+  if (!Array.isArray(items) || items.length < 2) {
+    ctx.error(where, '至少需要两条线段');
+    return [];
+  }
+  const normalized = [];
+  let first = null;
+  let previousEnd = null;
+  items.forEach((item, index) => {
+    const at = `${where}[${index}]`;
+    if (!isRecord(item)) {
+      ctx.error(at, '必须是对象');
+      return;
+    }
+    if (item.type === 'line') {
+      checkKeys(item, ['type', 'from', 'to'], at, ctx);
+      const from = resolveVec2(item.from, `${at}.from`, ctx);
+      const to = resolveVec2(item.to, `${at}.to`, ctx);
+      if (samePoint(from, to)) ctx.error(at, '线段长度不能为 0');
+      normalized.push({ type: 'line', from, to });
+      if (first === null) first = from;
+      if (previousEnd !== null && !samePoint(previousEnd, from)) {
+        ctx.error(at, '和前一段的终点没有接上');
+      }
+      previousEnd = to;
+      return;
+    }
+    if (item.type === 'arc') {
+      checkKeys(item, ['type', 'center', 'radius', 'startAngle', 'endAngle', 'clockwise'], at, ctx);
+      const center = resolveVec2(item.center, `${at}.center`, ctx);
+      const radius = positiveRef(item.radius, `${at}.radius`, ctx);
+      const startAngle = numberRef(item.startAngle, `${at}.startAngle`, ctx);
+      const endAngle = numberRef(item.endAngle, `${at}.endAngle`, ctx);
+      const clockwise = item.clockwise === undefined ? false : boolean(item.clockwise, `${at}.clockwise`, ctx);
+      if (Math.abs(((endAngle - startAngle) % 360 + 360) % 360) < 1e-6) {
+        ctx.error(at, '圆弧起点和终点不能重合；整圆请用 circle 轮廓');
+      }
+      const [from, to] = arcEndpoints(center, radius, startAngle, endAngle);
+      normalized.push({
+        type: 'arc', center, radius, startAngle, endAngle, clockwise, from, to,
+      });
+      if (first === null) first = from;
+      if (previousEnd !== null && !samePoint(previousEnd, from)) {
+        ctx.error(at, '和前一段的终点没有接上');
+      }
+      previousEnd = to;
+      return;
+    }
+    ctx.error(`${at}.type`, '只能是 line 或 arc');
+  });
+  if (first !== null && previousEnd !== null && !samePoint(first, previousEnd)) {
+    ctx.error(where, '整个轮廓没有闭合');
+  }
+  return normalized;
+}
+
+function validateProfile(value, where, ctx) {
+  if (!isRecord(value)) {
+    ctx.error(where, '必须是轮廓对象');
+    return null;
+  }
+  if (value.type === 'rectangle') {
+    checkKeys(value, ['type', 'center', 'width', 'height'], where, ctx);
+    const center = resolveVec2(value.center, `${where}.center`, ctx);
+    const width = positiveRef(value.width, `${where}.width`, ctx);
+    const height = positiveRef(value.height, `${where}.height`, ctx);
+    return { type: 'rectangle', center, width, height };
+  }
+  if (value.type === 'circle') {
+    checkKeys(value, ['type', 'center', 'diameter'], where, ctx);
+    const center = resolveVec2(value.center, `${where}.center`, ctx);
+    const diameter = positiveRef(value.diameter, `${where}.diameter`, ctx);
+    return { type: 'circle', center, diameter };
+  }
+  if (value.type === 'polygon') {
+    checkKeys(value, ['type', 'points'], where, ctx);
+    if (!Array.isArray(value.points) || value.points.length < 3) {
+      ctx.error(`${where}.points`, '至少需要三个点');
+      return null;
+    }
+    const points = value.points.map((point, index) => resolveVec2(point, `${where}.points[${index}]`, ctx));
+    for (let i = 0; i < points.length; i += 1) {
+      const next = points[(i + 1) % points.length];
+      if (samePoint(points[i], next)) ctx.error(`${where}.points[${i}]`, '相邻点不能重合');
+    }
+    return { type: 'polygon', points };
+  }
+  if (value.type === 'segments') {
+    checkKeys(value, ['type', 'items'], where, ctx);
+    return { type: 'segments', items: validateSegments(value.items, `${where}.items`, ctx) };
+  }
+  ctx.error(`${where}.type`, '只能是 rectangle、circle、polygon 或 segments');
+  return null;
+}
+
+function validateDirection(value, where, ctx, allowSymmetric = true) {
+  const allowed = allowSymmetric ? ['forward', 'reverse', 'symmetric'] : ['forward', 'reverse'];
+  if (value === undefined) return 'forward';
+  if (!allowed.includes(value)) {
+    ctx.error(where, `只能是 ${allowed.join('、')}`);
+    return 'forward';
+  }
+  return value;
+}
+
+function validateExtrude(raw, base, ctx) {
+  checkKeys(raw, FEATURE_KEYS.extrude, base, ctx);
+  if (raw.operation !== 'boss' && raw.operation !== 'cut') {
+    ctx.error(`${base}.operation`, '必须是 boss 或 cut');
+  }
+  const plane = validatePlane(raw.plane, `${base}.plane`, ctx);
+  const profile = validateProfile(raw.profile, `${base}.profile`, ctx);
+  const direction = validateDirection(raw.direction, `${base}.direction`, ctx);
+  const depth = raw.depth === undefined ? undefined : positiveRef(raw.depth, `${base}.depth`, ctx);
+  let through = false;
+  if (raw.through !== undefined) through = boolean(raw.through, `${base}.through`, ctx);
+  if (raw.operation === 'boss') {
+    if (through) ctx.error(`${base}.through`, '凸台不能用通孔选项，请给 depth');
+    if (depth === undefined) ctx.error(`${base}.depth`, '凸台必须给深度');
+  } else if (through) {
+    if (depth !== undefined) ctx.error(`${base}.depth`, 'through 为 true 时不要再给 depth');
+  } else if (depth === undefined) {
+    ctx.error(`${base}.depth`, '切除必须给 depth 或把 through 设为 true');
+  }
+  const result = {
+    id: raw.id,
+    kind: 'extrude',
+    operation: raw.operation,
+    plane,
+    profile,
+    direction,
+  };
+  if (through) result.through = true;
+  else if (depth !== undefined) result.depth = depth;
+  return result;
+}
+
+function validateRevolve(raw, base, ctx) {
+  checkKeys(raw, FEATURE_KEYS.revolve, base, ctx);
+  if (raw.operation !== 'boss' && raw.operation !== 'cut') {
+    ctx.error(`${base}.operation`, '必须是 boss 或 cut');
+  }
+  const plane = validatePlane(raw.plane, `${base}.plane`, ctx);
+  const profile = validateProfile(raw.profile, `${base}.profile`, ctx);
+  let axis = null;
+  if (!isRecord(raw.axis)) {
+    ctx.error(`${base}.axis`, '必须是 { direction, position }');
+  } else {
+    checkKeys(raw.axis, ['direction', 'position'], `${base}.axis`, ctx);
+    if (raw.axis.direction !== 'u' && raw.axis.direction !== 'v') {
+      ctx.error(`${base}.axis.direction`, '只能是 u 或 v');
+    }
+    axis = {
+      direction: raw.axis.direction,
+      position: numberRef(raw.axis.position, `${base}.axis.position`, ctx),
+    };
+  }
+  const angle = raw.angle === undefined ? 360 : positiveRef(raw.angle, `${base}.angle`, ctx);
+  if (angle > 360) ctx.error(`${base}.angle`, '不能超过 360 度');
+  const direction = validateDirection(raw.direction, `${base}.direction`, ctx, false);
+  return {
+    id: raw.id,
+    kind: 'revolve',
+    operation: raw.operation,
+    plane,
+    profile,
+    axis,
+    angle,
+    direction,
+  };
+}
+
+function validateHole(raw, base, ctx) {
+  checkKeys(raw, FEATURE_KEYS.hole, base, ctx);
+  const plane = validatePlane(raw.plane, `${base}.plane`, ctx);
+  if (!Array.isArray(raw.positions) || raw.positions.length === 0) {
+    ctx.error(`${base}.positions`, '至少需要一个孔中心');
+  }
+  const positions = Array.isArray(raw.positions)
+    ? raw.positions.map((point, index) => resolveVec2(point, `${base}.positions[${index}]`, ctx))
+    : [];
+  const diameter = positiveRef(raw.diameter, `${base}.diameter`, ctx);
+  const direction = validateDirection(raw.direction, `${base}.direction`, ctx);
+  const depth = raw.depth === undefined ? undefined : positiveRef(raw.depth, `${base}.depth`, ctx);
+  let through = false;
+  if (raw.through !== undefined) through = boolean(raw.through, `${base}.through`, ctx);
+  if (through) {
+    if (depth !== undefined) ctx.error(`${base}.depth`, 'through 为 true 时不要再给 depth');
+  } else if (depth === undefined) {
+    ctx.error(`${base}.depth`, '盲孔必须给 depth，通孔请把 through 设为 true');
+  }
+  const result = {
+    id: raw.id,
+    kind: 'hole',
+    plane,
+    positions,
+    diameter,
+    direction,
+  };
+  if (through) result.through = true;
+  else if (depth !== undefined) result.depth = depth;
+  return result;
+}
+
+function validateFillet(raw, base, priorIds, ctx) {
+  checkKeys(raw, FEATURE_KEYS.fillet, base, ctx);
+  const radius = positiveRef(raw.radius, `${base}.radius`, ctx);
+  let edges = null;
+  if (!isRecord(raw.edges)) {
+    ctx.error(`${base}.edges`, '必须是选边条件对象');
+  } else {
+    checkKeys(raw.edges, EDGE_KEYS, `${base}.edges`, ctx);
+    const circular = raw.edges.circular === undefined
+      ? false
+      : boolean(raw.edges.circular, `${base}.edges.circular`, ctx);
+    if (raw.edges.direction !== undefined && !AXES.has(raw.edges.direction)) {
+      ctx.error(`${base}.edges.direction`, '只能是 X、Y 或 Z');
+    }
+    if (!circular && raw.edges.direction === undefined) {
+      ctx.error(`${base}.edges`, '至少指定 direction 或 circular: true');
+    }
+    if (circular && raw.edges.direction !== undefined) {
+      ctx.error(`${base}.edges`, 'direction 和 circular 只能选一种，不要混在一起');
+    }
+    if (raw.edges.diameter !== undefined) {
+      positiveRef(raw.edges.diameter, `${base}.edges.diameter`, ctx);
+      if (!circular) ctx.error(`${base}.edges.diameter`, '只有 circular: true 才能给 diameter');
+    }
+    if (raw.edges.feature !== undefined && !priorIds.has(raw.edges.feature)) {
+      ctx.error(`${base}.edges.feature`, `没有更早创建的特征 ${JSON.stringify(raw.edges.feature)}`);
+    }
+    let expect;
+    if (raw.edges.expect !== undefined) {
+      expect = integer(raw.edges.expect, `${base}.edges.expect`, ctx);
+      if (expect < 1) ctx.error(`${base}.edges.expect`, '必须大于等于 1');
+    }
+    edges = {
+      ...(raw.edges.feature !== undefined ? { feature: raw.edges.feature } : {}),
+      ...(raw.edges.direction !== undefined ? { direction: raw.edges.direction } : {}),
+      ...(circular ? { circular: true } : {}),
+      ...(raw.edges.diameter !== undefined ? { diameter: positiveRef(raw.edges.diameter, `${base}.edges.diameter`, ctx) } : {}),
+      ...(expect !== undefined ? { expect } : {}),
+    };
+  }
+  return { id: raw.id, kind: 'fillet', radius, edges };
+}
+
+function validateFeatureList(raw, base, ctx) {
+  if (!Array.isArray(raw.features) || raw.features.length === 0) {
+    ctx.error(`${base}.features`, '至少需要一个特征');
+    return [];
+  }
+  const ids = [];
+  for (const item of raw.features) {
+    if (typeof item !== 'string' || !ctx.featureIds.has(item)) {
+      ctx.error(`${base}.features`, `特征 ${JSON.stringify(item)} 不存在或不在前面`);
+    } else {
+      ids.push(item);
+    }
+  }
+  return ids;
+}
+
+function validateLinearPattern(raw, base, ctx) {
+  checkKeys(raw, FEATURE_KEYS.pattern_linear, base, ctx);
+  const features = validateFeatureList(raw, base, ctx);
+  if (!AXES.has(raw.direction)) ctx.error(`${base}.direction`, '只能是 X、Y 或 Z');
+  const count = integer(raw.count, `${base}.count`, ctx);
+  if (count < 2 || count > 50) ctx.error(`${base}.count`, '必须在 2 到 50 之间');
+  const spacing = positiveRef(raw.spacing, `${base}.spacing`, ctx);
+  return {
+    id: raw.id, kind: 'pattern_linear', features, direction: raw.direction, count, spacing,
+  };
+}
+
+function validateCircularPattern(raw, base, ctx) {
+  checkKeys(raw, FEATURE_KEYS.pattern_circular, base, ctx);
+  const features = validateFeatureList(raw, base, ctx);
+  if (!AXES.has(raw.axis)) ctx.error(`${base}.axis`, '只能是 X、Y 或 Z');
+  const count = integer(raw.count, `${base}.count`, ctx);
+  if (count < 2 || count > 50) ctx.error(`${base}.count`, '必须在 2 到 50 之间');
+  return { id: raw.id, kind: 'pattern_circular', features, axis: raw.axis, count };
+}
+
+function validateFeature(raw, base, priorIds, ctx) {
+  if (!isRecord(raw)) {
+    ctx.error(base, '必须是对象');
+    return null;
+  }
+  if (typeof raw.id !== 'string' || !ID_PATTERN.test(raw.id)) {
+    ctx.error(`${base}.id`, '只能由字母、数字、下划线组成，且不能以数字开头');
+    raw = { ...raw, id: `invalid_${ctx.featureIds.size}_${ctx.copyCounter += 1}` };
+  }
+  if (ctx.featureIds.has(raw.id)) ctx.error(`${base}.id`, `id ${JSON.stringify(raw.id)} 重复`);
+  if (ctx.planeIds.has(raw.id)) ctx.error(`${base}.id`, `id ${JSON.stringify(raw.id)} 和自定义基准面 id 重名`);
+  let label = '';
+  if (typeof raw.label !== 'string' || raw.label.trim() === '') {
+    ctx.error(`${base}.label`, '必须给 SolidWorks 特征树显示名 label；没有特殊要求时用中文，例如「左端凸台」');
+  } else {
+    label = raw.label.trim();
+    if (label.length > 40) ctx.error(`${base}.label`, '不能超过 40 个字符');
+    if (/[@\r\n\t]/.test(label)) ctx.error(`${base}.label`, '不能包含 @ 或控制字符');
+    if (ctx.featureLabels.has(label)) ctx.error(`${base}.label`, `label ${JSON.stringify(label)} 重复`);
+    ctx.featureLabels.add(label);
+  }
+  if (!FEATURE_KINDS.has(raw.kind)) {
+    ctx.error(`${base}.kind`, '不是支持的建模操作');
+    return null;
+  }
+  let feature = null;
+  switch (raw.kind) {
+    case 'extrude': feature = validateExtrude(raw, base, ctx); break;
+    case 'revolve': feature = validateRevolve(raw, base, ctx); break;
+    case 'hole': feature = validateHole(raw, base, ctx); break;
+    case 'fillet': feature = validateFillet(raw, base, priorIds, ctx); break;
+    case 'pattern_linear': feature = validateLinearPattern(raw, base, ctx); break;
+    case 'pattern_circular': feature = validateCircularPattern(raw, base, ctx); break;
+    default: return null;
+  }
+  if (feature) feature.label = label;
+  return feature;
+}
+
+function validateChecks(value, ctx) {
+  if (value === undefined) {
+    ctx.error('checks', '至少给 bodyCount、bbox 或 volume 之一，作为建完后的检查');
+    return {};
+  }
+  if (!isRecord(value)) {
+    ctx.error('checks', '必须是对象');
+    return {};
+  }
+  checkKeys(value, ['bodyCount', 'bbox', 'bboxTolerance', 'volume', 'volumeTolerance'], 'checks', ctx);
+  const result = {};
+  let hasCheck = false;
+  if (value.bodyCount !== undefined) {
+    const count = integer(value.bodyCount, 'checks.bodyCount', ctx);
+    if (count < 1) ctx.error('checks.bodyCount', '必须大于等于 1');
+    result.bodyCount = count;
+    hasCheck = true;
+  }
+  if (value.bbox !== undefined) {
+    if (!isRecord(value.bbox)) ctx.error('checks.bbox', '必须是 { min, max }');
+    else {
+      checkKeys(value.bbox, ['min', 'max'], 'checks.bbox', ctx);
+      const min = point3(value.bbox.min, 'checks.bbox.min', ctx);
+      const max = point3(value.bbox.max, 'checks.bbox.max', ctx);
+      for (let i = 0; i < 3; i += 1) {
+        if (min[i] > max[i]) ctx.error('checks.bbox', `第 ${i + 1} 个方向 min 不能大于 max`);
+      }
+      result.bbox = { min, max };
+      hasCheck = true;
+    }
+  }
+  if (value.bboxTolerance !== undefined) {
+    const tolerance = finiteNumber(value.bboxTolerance, 'checks.bboxTolerance', ctx);
+    if (tolerance < 0) ctx.error('checks.bboxTolerance', '不能小于 0');
+    result.bboxTolerance = tolerance;
+  }
+  if (value.volume !== undefined) {
+    result.volume = positiveRef(value.volume, 'checks.volume', ctx);
+    hasCheck = true;
+  }
+  if (value.volumeTolerance !== undefined) {
+    const tolerance = positiveRef(value.volumeTolerance, 'checks.volumeTolerance', ctx);
+    if (tolerance > 1) ctx.error('checks.volumeTolerance', '是相对容差，不能大于 1');
+    result.volumeTolerance = tolerance;
+  }
+  if (!hasCheck) ctx.error('checks', '至少给 bodyCount、bbox 或 volume 之一，作为建完后的检查');
+  if (result.bbox !== undefined && result.bboxTolerance === undefined) result.bboxTolerance = 0.1;
+  if (result.volume !== undefined && result.volumeTolerance === undefined) result.volumeTolerance = 0.01;
+  return result;
+}
+
+function validateOutputs(value, ctx) {
+  if (value === undefined) return { formats: ['step', 'stl', 'pdf'], overwrite: false };
+  if (!isRecord(value)) {
+    ctx.error('outputs', '必须是对象');
+    return { formats: ['step', 'stl', 'pdf'], overwrite: false };
+  }
+  checkKeys(value, ['formats', 'overwrite'], 'outputs', ctx);
+  let formats = ['step', 'stl', 'pdf'];
+  if (value.formats !== undefined) {
+    if (!Array.isArray(value.formats)) ctx.error('outputs.formats', '必须是数组');
+    else {
+      formats = [];
+      for (const format of value.formats) {
+        if (!FORMATS.has(format)) ctx.error('outputs.formats', `不支持格式 ${JSON.stringify(format)}`);
+        else if (!formats.includes(format)) formats.push(format);
+      }
+    }
+  }
+  const overwrite = value.overwrite === undefined
+    ? false
+    : boolean(value.overwrite, 'outputs.overwrite', ctx);
+  return { formats, overwrite };
+}
+
+function featureSummary(feature, labels) {
+  const planeOf = (item) => {
+    if (item.plane.datum) return labels.get(item.plane.datum) || item.plane.datum;
+    return `${item.plane.base}${item.plane.offset === 0 ? '' : ` 偏移 ${item.plane.offset} mm`}`;
+  };
+  const refName = (id) => labels.get(id) || id;
+  switch (feature.kind) {
+    case 'extrude': {
+      const plane = planeOf(feature);
+      const action = feature.operation === 'boss' ? '拉伸凸台' : '拉伸切除';
+      const how = feature.through ? '贯穿' : `深 ${feature.depth} mm`;
+      return `${action}（${plane}，${feature.profile.type}，${how}${feature.direction === 'symmetric' ? '，两侧对称' : feature.direction === 'reverse' ? '，反向' : ''}）`;
+    }
+    case 'revolve': {
+      const plane = planeOf(feature);
+      const action = feature.operation === 'boss' ? '旋转凸台' : '旋转切除';
+      return `${action}（${plane}，绕 ${feature.axis?.direction} 方向 ${feature.axis?.position} 位置的轴，${feature.angle}°）`;
+    }
+    case 'hole': {
+      const plane = planeOf(feature);
+      const how = feature.through ? '通孔' : `盲孔深 ${feature.depth} mm`;
+      return `Ø${feature.diameter} ${how} × ${feature.positions.length}（${plane}）`;
+    }
+    case 'fillet': {
+      const selector = feature.edges?.circular
+        ? `圆边${feature.edges.diameter ? ` Ø${feature.edges.diameter}` : ''}`
+        : `沿 ${feature.edges?.direction} 的边`;
+      return `R${feature.radius} 圆角（${feature.edges?.feature ? `${refName(feature.edges.feature)} 的` : ''}${selector}${feature.edges?.expect ? `，${feature.edges.expect} 条` : ''}）`;
+    }
+    case 'pattern_linear':
+      return `线性阵列 ${feature.features.map(refName).join('、')} × ${feature.count}，沿 ${feature.direction}，间距 ${feature.spacing} mm`;
+    case 'pattern_circular':
+      return `圆周阵列 ${feature.features.map(refName).join('、')} × ${feature.count}，绕 ${feature.axis} 轴（经原点）`;
+    default:
+      return feature.kind;
+  }
+}
+
+function buildSummary(recipe, normalized, target) {
+  const lines = [];
+  lines.push(`零件：${recipe.name}（${recipe.units}）`);
+  lines.push(`说明：${recipe.summary}`);
+  if (recipe.assumptions.length > 0) {
+    lines.push('假设与限制：');
+    for (const item of recipe.assumptions) lines.push(`- ${item}`);
+  }
+  const params = Object.entries(recipe.parameters);
+  if (params.length > 0) {
+    lines.push(`参数：${params.map(([key, value]) => `${key}=${value}`).join('，')}`);
+  }
+  if (recipe.planes.length > 0) {
+    lines.push('自定义基准面：');
+    for (const plane of recipe.planes) {
+      lines.push(`- ${plane.label}（原点 ${plane.origin.join(',')}；u ${plane.u.join(',')}；v ${plane.v.join(',')}；法向 u×v，mm）`);
+    }
+  }
+  lines.push('建模步骤：');
+  const labels = new Map([
+    ...recipe.planes.map((plane) => [plane.id, plane.label]),
+    ...recipe.features.map((feature) => [feature.id, feature.label]),
+  ]);
+  recipe.features.forEach((feature, index) => {
+    lines.push(`${index + 1}. ${feature.label} — ${featureSummary(feature, labels)}`);
+  });
+  const check = normalized.checks;
+  const checkParts = [];
+  if (check.bodyCount !== undefined) checkParts.push(`实体 ${check.bodyCount} 个`);
+  if (check.bbox) {
+    checkParts.push(`包围盒 ${check.bbox.min.join(',')} 到 ${check.bbox.max.join(',')} mm（容差 ${check.bboxTolerance}）`);
+  }
+  if (check.volume !== undefined) {
+    checkParts.push(`体积约 ${check.volume} mm³（容差 ${Math.round(check.volumeTolerance * 100)}%）`);
+  }
+  lines.push(`建完后检查：${checkParts.join('；')}`);
+  const formats = ['SLDPRT', ...normalized.outputs.formats.map((item) => item.toUpperCase()), 'PNG'];
+  lines.push(`输出：${target}（${formats.join(' / ') }），${normalized.outputs.overwrite ? '允许覆盖同名输出' : '不覆盖已有文件'}`);
+  lines.push('SolidWorks 中只新建这个零件；不会打开或修改已有文档。');
+  return lines.join('\n');
+}
+
+export function parseRecipeText(text, options = {}) {
+  let raw;
+  try {
+    raw = JSON.parse(text.replace(/^\uFEFF/, ''));
+  } catch (error) {
+    throw new RecipeError([`JSON 解析失败：${error.message}`]);
+  }
+  return parseRecipe(raw, { ...options, rawText: text });
+}
+
+export function parseRecipe(raw, options = {}) {
+  if (!isRecord(raw)) throw new RecipeError(['顶层必须是 JSON 对象']);
+  const ctx = {
+    issues: [],
+    parameters: {},
+    featureIds: new Set(),
+    featureLabels: new Set(),
+    planeIds: new Set(),
+    copyCounter: 0,
+    error(where, message) {
+      this.issues.push(`${where}: ${message}`);
+    },
+  };
+  const allowedTop = ['schema', 'name', 'units', 'summary', 'assumptions', 'parameters', 'planes', 'features', 'checks', 'outputs'];
+  checkKeys(raw, allowedTop, '', ctx);
+  if (raw.schema !== 1) ctx.error('schema', '必须是 1');
+  const name = validateRecipeName(raw.name, ctx);
+  const units = raw.units === undefined ? 'mm' : validateUnit(raw.units, 'units', ctx);
+  if (typeof raw.summary !== 'string' || raw.summary.trim() === '') ctx.error('summary', '请写一句给人看的方案说明');
+  const summary = typeof raw.summary === 'string' ? raw.summary.trim().slice(0, 2000) : '';
+
+  const assumptions = [];
+  if (raw.assumptions !== undefined) {
+    if (!Array.isArray(raw.assumptions)) ctx.error('assumptions', '必须是字符串数组');
+    else {
+      raw.assumptions.forEach((item, index) => {
+        if (typeof item !== 'string' || item.trim() === '') ctx.error(`assumptions[${index}]`, '必须是非空字符串');
+        else assumptions.push(item.trim().slice(0, 500));
+      });
+    }
+  }
+
+  if (raw.parameters !== undefined) {
+    if (!isRecord(raw.parameters)) ctx.error('parameters', '必须是参数名到数字的对象');
+    else {
+      for (const [key, value] of Object.entries(raw.parameters)) {
+        if (!PARAM_PATTERN.test(key)) ctx.error(`parameters.${key}`, '参数名只能由字母、数字、下划线组成，且不能以数字开头');
+        else if (typeof value !== 'number' || !Number.isFinite(value)) ctx.error(`parameters.${key}`, '必须是有限数字');
+        else ctx.parameters[key] = value;
+      }
+    }
+  }
+
+  const planes = validateCustomPlanes(raw.planes, ctx);
+
+  if (!Array.isArray(raw.features) || raw.features.length === 0) {
+    ctx.error('features', '至少需要一个建模特征');
+  }
+  const features = [];
+  if (Array.isArray(raw.features)) {
+    raw.features.forEach((item, index) => {
+      const before = ctx.issues.length;
+      const feature = validateFeature(item, `features[${index}]`, ctx.featureIds, ctx);
+      if (feature && ctx.issues.length === before) {
+        features.push(feature);
+        ctx.featureIds.add(feature.id);
+      }
+    });
+  }
+
+  const checks = validateChecks(raw.checks, ctx);
+  const outputs = validateOutputs(raw.outputs, ctx);
+
+  if (ctx.issues.length > 0) throw new RecipeError(ctx.issues);
+
+  const recipe = {
+    schema: 1,
+    name,
+    units,
+    summary,
+    assumptions,
+    parameters: ctx.parameters,
+    planes,
+    features,
+    checks,
+    outputs,
+  };
+  const normalized = {
+    ...recipe,
+    features,
+  };
+  const workspaceOutput = options.outputRoot ?? 'models';
+  const target = `${workspaceOutput}/${name}`;
+  return {
+    recipe,
+    normalized,
+    summary: buildSummary(recipe, normalized, target),
+    recipeHash: crypto.createHash('sha256').update(options.rawText ?? JSON.stringify(raw)).digest('hex'),
+  };
+}
+
+export function validateRecipeObject(raw) {
+  const parsed = parseRecipe(raw);
+  return parsed.normalized;
+}
+
+export function evaluateChecks(normalized, metrics) {
+  const checks = normalized.checks;
+  const results = [];
+  if (checks.bodyCount !== undefined) {
+    const actual = metrics.bodyCount;
+    results.push({
+      name: 'bodyCount',
+      expected: checks.bodyCount,
+      actual,
+      pass: actual === checks.bodyCount,
+    });
+  }
+  if (checks.bbox) {
+    const tolerance = checks.bboxTolerance;
+    const axes = ['X', 'Y', 'Z'];
+    let pass = true;
+    const details = [];
+    for (let i = 0; i < 3; i += 1) {
+      const minOk = Math.abs(metrics.bbox.min[i] - checks.bbox.min[i]) <= tolerance;
+      const maxOk = Math.abs(metrics.bbox.max[i] - checks.bbox.max[i]) <= tolerance;
+      if (!minOk || !maxOk) pass = false;
+      details.push({
+        axis: axes[i],
+        expectedMin: checks.bbox.min[i],
+        actualMin: metrics.bbox.min[i],
+        expectedMax: checks.bbox.max[i],
+        actualMax: metrics.bbox.max[i],
+      });
+    }
+    results.push({
+      name: 'bbox',
+      tolerance,
+      pass,
+      axes: details,
+    });
+  }
+  if (checks.volume !== undefined) {
+    const relative = Math.abs(metrics.volume - checks.volume) / checks.volume;
+    results.push({
+      name: 'volume',
+      expected: checks.volume,
+      actual: metrics.volume,
+      relativeError: relative,
+      tolerance: checks.volumeTolerance,
+      pass: relative <= checks.volumeTolerance,
+    });
+  }
+  return results;
+}

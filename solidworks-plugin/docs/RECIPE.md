@@ -1,0 +1,265 @@
+# 建模配方格式（schema 1）
+
+`sw_plan` 读取当前会话工作区里的一个 JSON 文件，校验后把其中内容展示给用户确认。只有用户批准，才会得到一个 `plan_id`；`sw_build` 只执行这份已经固定下来的配方。
+
+写配方前先确定所有尺寸。缺失或不确定的尺寸先问用户；只能估算时，把估算值写进 `assumptions`，并在最后仍由用户在方案确认卡里看到它。不要把估算值当成测量值。
+
+示例：插件目录下的 `examples/plate.json`。
+
+## 顶层字段
+
+```json
+{
+  "schema": 1,
+  "name": "底板_100x60",
+  "units": "mm",
+  "summary": "给人看的一句话",
+  "assumptions": ["这里写假设"],
+  "parameters": { "width": 100 },
+  "planes": [],
+  "features": [],
+  "checks": {},
+  "outputs": {}
+}
+```
+
+- `schema` 必须是 `1`。
+- `name` 是零件名、SolidWorks 文档名和输出文件夹/文件名，最长 60 个字符。**没有特殊命名要求时默认用中文名**，例如 `底板_100x60`、`健身车脚踏曲柄`，不要用英文别名、英文缩写或拼音代替；用户明确指定了名字才按用户的。可以使用中文、字母、数字、空格和常见标点（包括全角括号 `（）`）；不能包含 Windows 文件名禁用字符 `< > : " / \ | ? *` 或控制字符，不能以点开头或结尾，也不能使用 `CON`、`NUL`、`COM1` 这类 Windows 保留设备名。
+- `units` 目前只能是 `"mm"`。角度一律用度。
+- `summary` 必填，写给用户看，确认卡会显示它。
+- `assumptions` 是字符串数组，建议把比例估算、未注圆角、默认孔穿透等写清楚。
+- `parameters` 是可选的对象，值必须是数字。特征里的数字字段可以写成 `"$width"` 引用参数，避免同一个尺寸到处重复。
+- `planes` 是可选的自定义基准面数组；每个基准面用 `origin`、`u`、`v` 定义（见下面“自定义基准面”）。没有这个字段时行为与第一版一致。
+- `features` 是建模步骤，至少一步，最大 50 步。
+- `checks` 必须至少给 `bodyCount`、`bbox`、`volume` 中的一项。
+- `outputs` 控制导出格式和是否允许覆盖已有文件。
+
+## 坐标和方向约定
+
+标准基准面是 `Front`、`Top`、`Right`。`offset` 沿该基准面的正法线方向，单位 mm：
+
+| 基准面 | 基准面法线 | 配方里的 u 方向 | 配方里的 v 方向 |
+|---|---|---|---|
+| `Front` | +Z | +X | +Y |
+| `Top` | +Y | +X | +Z |
+| `Right` | +X | +Z | +Y |
+
+草图上的二维点一律写成 `[u, v]`。辅助进程会自动换算到 SolidWorks 草图内部坐标。
+
+拉伸的 `forward` 是沿基准面的正法线，`reverse` 相反。`symmetric` 表示以草图面为中面向两侧对称。
+
+### 自定义基准面（第二版）
+
+配方顶层可以加 `planes`：
+
+```json
+{
+  "planes": [
+    {
+      "id": "branch_face",
+      "label": "支管法兰面",
+      "origin": [50, 50, 0],
+      "u": [0, 0, 1],
+      "v": [-0.70710678, 0.70710678, 0]
+    }
+  ]
+}
+```
+
+- `origin`、`u`、`v` 都是模型坐标系里的 mm 值；`u` 和 `v` 必须是单位向量且互相垂直（容许 0.001 的数值误差）。
+- 平面法向固定为 `u × v`。平面上的二维点 `[U, V]` 对应模型点 `origin + U*u + V*v`。这个基准面是绝对定位的，不依赖已有模型面或特征。
+- 在特征里写 `"plane": {"datum": "branch_face"}` 即可使用。该基准面上能用拉伸凸台/切除、圆孔、旋转（轴仍是草图平面内的 u/v 方向）。
+- 自定义基准面的 `forward` 沿 `u×v`，`reverse` 相反；辅助进程会自动处理 SolidWorks 草图法向和草图局部坐标系的差异。
+- `label` 必填，是 SolidWorks 特征树里显示的基准面名；和特征显示名不能重复，基准面的 `id` 和特征 `id` 也不能重名。
+- 实体包围盒只统计实体，不统计基准面和草图；但基准面和它的构造草图会留在特征树里，显示名也会按配方设置。
+
+`through` 切除会贯穿两个方向，特别适合通孔。盲孔和盲槽必须给 `depth`，并用 `direction` 指定从草图面往哪边切。
+
+## 轮廓
+
+`profile` 支持四种：
+
+```json
+{"type": "rectangle", "center": [0, 0], "width": 100, "height": 60}
+{"type": "circle", "center": [0, 0], "diameter": 20}
+{"type": "polygon", "points": [[0, 0], [100, 0], [100, 60], [0, 60]]}
+```
+
+复杂轮廓用 `segments`，线段按顺序首尾相接，必须闭合：
+
+```json
+{
+  "type": "segments",
+  "items": [
+    {"type": "line", "from": [0, 0], "to": [60, 0]},
+    {"type": "arc", "center": [60, 10], "radius": 10,
+     "startAngle": -90, "endAngle": 0, "clockwise": false},
+    {"type": "line", "from": [70, 10], "to": [70, 40]},
+    {"type": "line", "from": [70, 40], "to": [0, 40]},
+    {"type": "line", "from": [0, 40], "to": [0, 0]}
+  ]
+}
+```
+
+圆弧的角度是度；`clockwise: false` 表示从起点往终点逆时针画，`true` 表示顺时针。整圆请用 `circle`，不要用起点终点重合的 `arc`。草图会自动尽量补全几何关系和驱动尺寸，`sw_inspect` 会报告约束状态；自动补全可能仍留下欠约束，这个状态不会阻止建模，但不要把它当成已经完全约束。
+
+## 特征
+
+每个特征都有：
+
+- `label`：**必填**，SolidWorks 特征树里显示的名字。没有特殊要求时默认用中文，例如「左端凸台」「中心通孔」「四角圆角」；最长 40 个字符，同一配方里不能重复，不能包含 `@`。这样 SolidWorks 特征树和方案确认卡里看到的都是中文名。
+- `id`：配方内部的引用名，后续特征用它引用前面的特征。只能由字母、数字、下划线组成，且不能以数字开头；保持英文即可，不会显示在 SolidWorks 特征树里。
+
+### 拉伸凸台和切除
+
+```json
+{
+  "id": "base",
+  "label": "基板",
+  "kind": "extrude",
+  "operation": "boss",
+  "plane": {"base": "Top", "offset": 0},
+  "profile": {"type": "rectangle", "center": [0, 0], "width": 100, "height": 60},
+  "depth": 10
+}
+```
+
+- `operation` 是 `"boss"`（凸台）或 `"cut"`（切除）。
+- 凸台必须给 `depth`；可给 `direction`: `forward`、`reverse`、`symmetric`。
+- 切除用 `"through": true`（贯穿两侧），或给 `depth` 加 `direction`。两者只能选一个。
+- 切除的 `forward` 沿基准面正法线，`reverse` 相反，和凸台一致；`through` 的方向无关。例如在 `Top` 平面的上表面（`offset: 10`）向下切盲槽，要写 `"direction": "reverse"`。
+- 把 `"plane": {"base": "Top", "offset": 0}` 换成 `"plane": {"datum": "自定义基准面 id"}`，就能在同一套轮廓里用自定义基准面建凸台或切除；方向按 `u×v` 的正法线解释。
+
+### 旋转凸台和切除
+
+```json
+{
+  "id": "shaft",
+  "label": "轴体",
+  "kind": "revolve",
+  "operation": "boss",
+  "plane": {"base": "Front", "offset": 0},
+  "profile": {"type": "rectangle", "center": [25, 15], "width": 50, "height": 30},
+  "axis": {"direction": "v", "position": 0},
+  "angle": 360
+}
+```
+
+- `axis.direction` 是 `"u"` 或 `"v"`，`position` 是轴在另一个坐标方向上的位置。例如 `direction: "v"`、`position: 0` 表示 u=0 的竖轴。
+- 轮廓必须全部在轴的一侧，不能跨过旋转轴。
+- `angle` 默认 360，可设 0–360 度；`direction` 可设 `forward` 或 `reverse`。
+
+### 圆孔
+
+```json
+{
+  "id": "center_hole",
+  "label": "中心孔",
+  "kind": "hole",
+  "plane": {"base": "Top", "offset": 0},
+  "positions": [[0, 0], [30, 0]],
+  "diameter": 20,
+  "through": true
+}
+```
+
+- `positions` 至少一个中心点，所有孔画在同一个草图里。
+- 孔也可以建在自定义基准面上，`positions` 用该基准面的 `[U, V]` 坐标；在斜法兰上钻一组孔就是这种用法。
+- `through: true` 表示两侧贯穿通孔；盲孔必须给 `depth`，`direction` 省略时是 `forward`（沿基准面正法线）。在 `Top` 平面的上表面（`offset: 10`）向下钻盲孔时，要写 `"direction": "reverse"`；在底面向上钻才是 `forward`。
+- 这是简单的圆形拉伸切除，不是异型孔向导，不能做沉头孔、螺纹孔或孔标注。
+
+### 圆角
+
+```json
+{
+  "id": "corners",
+  "label": "四角圆角",
+  "kind": "fillet",
+  "radius": 5,
+  "edges": {
+    "feature": "base",
+    "direction": "Y",
+    "expect": 4
+  }
+}
+```
+
+- 半径恒定，不支持变半径或面圆角。
+- `edges` 必须给 `direction`（只选与该全局轴平行的直边）或 `circular: true`（只选圆边）其中一个，不能同时给。
+- `edges.feature` 可选，限制在某个特征的结果体上找边；找不够时会退回当前所有实体。`edges.expect` 可选，实际数量不符合会停下，不硬做。
+- `direction` 和 `expect` 是全局 X/Y/Z 方向，不是草图方向。
+
+### 阵列
+
+```json
+{
+  "id": "hole_array",
+  "label": "孔的线性阵列",
+  "kind": "pattern_linear",
+  "features": ["center_hole"],
+  "direction": "X",
+  "count": 3,
+  "spacing": 25
+}
+```
+
+线性阵列沿全局 X/Y/Z 方向，`count` 至少 2，`spacing` 单位 mm。
+
+```json
+{
+  "id": "bolt_ring",
+  "label": "螺栓孔环",
+  "kind": "pattern_circular",
+  "features": ["bolt_hole"],
+  "axis": "Z",
+  "count": 6
+}
+```
+
+圆周阵列绕经过原点的全局 X/Y/Z 轴，均匀排满 360°，`count` 至少 2。零件轮廓和种子特征必须围绕原点布置；不支持偏心轴或非整圈圆周阵列。要把孔排在一块平面上时，旋转轴必须垂直于这块平面：例如在 `Top` 平面（板厚沿 Y）上排孔，用 `axis: "Y"`，不要用 X 或 Z；用错轴会把孔转到侧面。
+
+## 检查
+
+```json
+{
+  "checks": {
+    "bodyCount": 1,
+    "bbox": {"min": [-50, 0, -30], "max": [50, 10, 30]},
+    "bboxTolerance": 0.1,
+    "volume": 56643.81,
+    "volumeTolerance": 0.01
+  }
+}
+```
+
+- `bodyCount` 是实体数量。
+- `bbox` 是所有实体合并后的全局包围盒（只算实体，不算基准面、构造草图和轴），min/max 各三个数，单位 mm；`bboxTolerance` 是每个端点的绝对容差，默认 0.1 mm。
+- `volume` 是总体积，单位 mm³；`volumeTolerance` 是相对容差，默认 0.01（1%）。
+- 建完后任何一项不通过，`sw_build` 会返回 `check_failed`，不会允许导出。
+- 不写检查项等于没有验收；至少写一项。
+
+可以参考公式算体积，也可以先只约束你确信的项（比如包围盒和实体数），不要编造不知道的体积。圆角会改变体积，按几何公式算；如果算不准，就省掉体积项，让 `sw_inspect` 回传实测值。
+
+## 输出
+
+```json
+{
+  "outputs": {
+    "formats": ["step", "stl", "pdf"],
+    "overwrite": false
+  }
+}
+```
+
+- `formats` 可包含 `step`、`stl`、`pdf`。`.SLDPRT` 和 `.png` 截图总是生成。
+- 文件写到 `<工作区>/<outputRoot>/<name>/`，缺省 `outputRoot` 是 `models`。
+- 默认不覆盖已有文件。确实要覆盖时，把 `overwrite` 设为 `true`，用户会在确认卡里看到这个提示。
+- PDF 是临时工程图生成的第一角三视图预览，没有尺寸标注、公差或标题栏填写；不是正式工程图。
+
+## 第二版仍不支持
+
+装配体、工程图标注、修改已有文档、异型孔向导、抽壳、倒角、放样、扫描、曲面、钣金、焊件、仿真、CAM、任意方向轴旋转，以及在已有模型实体面上画草图。第二版新增的是**自定义绝对基准面**，不是“点一个模型面就在上面画草图”。
+
+## 建模后检查
+
+`sw_build` 返回后，用 `sw_inspect` 查看特征树、错误和草图约束状态；需要时可以截图给用户看。检查通过后用 `sw_export` 写最终文件，并让模型截图出现在对话里。失败时看错误里的步骤和 `last_checkpoint`，修方案要重新生成并让用户确认。

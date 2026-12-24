@@ -1,0 +1,11 @@
+* text=auto
+
+# CAD and raster files are binary; do not let Git rewrite their line endings
+*.png binary
+*.pdf binary
+*.SLDPRT binary
+*.sldprt binary
+*.step binary
+*.STEP binary
+*.stl binary
+*.STL binary

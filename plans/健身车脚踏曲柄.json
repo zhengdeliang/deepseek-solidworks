@@ -1,0 +1,142 @@
+{
+  "schema": 1,
+  "name": "健身车脚踏曲柄",
+  "units": "mm",
+  "summary": "健身车脚踏曲柄单实体近似模型：中心距 140，总长 179，左端带方孔和沉孔，右端带 64 mm 高踏板轴套",
+  "assumptions": [
+    "原图是曲柄体、脚踏轴、波珠套管三件组成的装配图；本模型按一个合并实体近似，不拆分三件，不建立装配配合。",
+    "图上直接读到的尺寸：总长 179、中心距 140、左端沉孔 Ø28、左端方孔 □14、右端踏板组件高出右端台肩 64，标题栏质量 0.325 kg（1060 铝合金，密度按 2.70 g/cm³）。",
+    "按图比例推得：左端外圆 Ø42、右端顶缘 Ø36、右底座外圆约 Ø30、左端高 27、右端台肩高 28。左端 Ø28 指向沉孔，外圆 Ø42 由 179、140 和右端 Ø36 反算。",
+    "图上未标注或看不清的尺寸按约 1:1 图比例取值：臂截面约 28×10（臂底距底面 3），中央通槽约 70×10 圆头槽，左沉孔深 8，右端 Ø12 通孔、底部 Ø14 沉孔，轴套台阶按比例简化为 Ø14 颈、Ø36 上下凸缘和 Ø32 中段。",
+    "没有建倒角；原图左端外圆和套管凸缘处可见倒角。"
+  ],
+  "features": [
+    {
+      "id": "left_boss",
+      "label": "左端凸台",
+      "kind": "extrude",
+      "operation": "boss",
+      "plane": { "base": "Top", "offset": 0 },
+      "profile": { "type": "circle", "center": [0, 0], "diameter": 42 },
+      "depth": 27
+    },
+    {
+      "id": "right_base",
+      "label": "右端底座",
+      "kind": "extrude",
+      "operation": "boss",
+      "plane": { "base": "Top", "offset": 0 },
+      "profile": { "type": "circle", "center": [140, 0], "diameter": 30 },
+      "depth": 28
+    },
+    {
+      "id": "arm",
+      "label": "曲柄臂",
+      "kind": "extrude",
+      "operation": "boss",
+      "plane": { "base": "Top", "offset": 3 },
+      "profile": { "type": "rectangle", "center": [70, 0], "width": 140, "height": 28 },
+      "depth": 10
+    },
+    {
+      "id": "left_counterbore",
+      "label": "左端沉孔",
+      "kind": "hole",
+      "plane": { "base": "Top", "offset": 27 },
+      "positions": [[0, 0]],
+      "diameter": 28,
+      "depth": 8,
+      "direction": "reverse"
+    },
+    {
+      "id": "left_square",
+      "label": "左端方孔",
+      "kind": "extrude",
+      "operation": "cut",
+      "plane": { "base": "Top", "offset": 0 },
+      "profile": { "type": "rectangle", "center": [0, 0], "width": 14, "height": 14 },
+      "through": true
+    },
+    {
+      "id": "arm_slot",
+      "label": "中央通槽",
+      "kind": "extrude",
+      "operation": "cut",
+      "plane": { "base": "Top", "offset": 20 },
+      "profile": {
+        "type": "segments",
+        "items": [
+          { "type": "line", "from": [40, -5], "to": [100, -5] },
+          { "type": "arc", "center": [100, 0], "radius": 5, "startAngle": -90, "endAngle": 90, "clockwise": false },
+          { "type": "line", "from": [100, 5], "to": [40, 5] },
+          { "type": "arc", "center": [40, 0], "radius": 5, "startAngle": 90, "endAngle": 270, "clockwise": false }
+        ]
+      },
+      "through": true
+    },
+    {
+      "id": "stem",
+      "label": "轴颈",
+      "kind": "extrude",
+      "operation": "boss",
+      "plane": { "base": "Top", "offset": 28 },
+      "profile": { "type": "circle", "center": [140, 0], "diameter": 14 },
+      "depth": 6
+    },
+    {
+      "id": "lower_flange",
+      "label": "下凸缘",
+      "kind": "extrude",
+      "operation": "boss",
+      "plane": { "base": "Top", "offset": 34 },
+      "profile": { "type": "circle", "center": [140, 0], "diameter": 36 },
+      "depth": 6
+    },
+    {
+      "id": "sleeve_body",
+      "label": "套管主体",
+      "kind": "extrude",
+      "operation": "boss",
+      "plane": { "base": "Top", "offset": 40 },
+      "profile": { "type": "circle", "center": [140, 0], "diameter": 32 },
+      "depth": 46
+    },
+    {
+      "id": "upper_flange",
+      "label": "上凸缘",
+      "kind": "extrude",
+      "operation": "boss",
+      "plane": { "base": "Top", "offset": 86 },
+      "profile": { "type": "circle", "center": [140, 0], "diameter": 36 },
+      "depth": 6
+    },
+    {
+      "id": "center_bore",
+      "label": "中心通孔",
+      "kind": "hole",
+      "plane": { "base": "Top", "offset": 0 },
+      "positions": [[140, 0]],
+      "diameter": 12,
+      "through": true
+    },
+    {
+      "id": "bottom_counterbore",
+      "label": "底部沉孔",
+      "kind": "hole",
+      "plane": { "base": "Top", "offset": 0 },
+      "positions": [[140, 0]],
+      "diameter": 14,
+      "depth": 8,
+      "direction": "forward"
+    }
+  ],
+  "checks": {
+    "bodyCount": 1,
+    "bbox": { "min": [-21, 0, -21], "max": [158, 92, 21] },
+    "bboxTolerance": 0.1
+  },
+  "outputs": {
+    "formats": ["step", "stl", "pdf"],
+    "overwrite": false
+  }
+}

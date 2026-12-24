@@ -1,0 +1,18 @@
+# Local DSH plugin config with machine-specific SolidWorks paths
+solidworks-plugin/cordis.patch.yml
+
+# Local SolidWorks checkpoints, staging drawings, and build caches
+.sw-harness/
+
+# Local scratch files, debug crops, and internal handoff notes
+.scratch/
+
+# Dependencies and temporary build output
+node_modules/
+*.tmp
+test.cs.tmp.exe
+~$*
+
+# OS metadata
+.DS_Store
+Thumbs.db

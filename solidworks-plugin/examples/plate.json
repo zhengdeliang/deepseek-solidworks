@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "name": "底板_100x60",
+  "units": "mm",
+  "summary": "100×60×10 圆角板，中心 Ø20 通孔，四角 R5",
+  "assumptions": [],
+  "parameters": {
+    "width": 100,
+    "height": 60,
+    "thickness": 10,
+    "hole_d": 20,
+    "fillet_r": 5
+  },
+  "features": [
+    {
+      "id": "base",
+      "label": "基板",
+      "kind": "extrude",
+      "operation": "boss",
+      "plane": { "base": "Top", "offset": 0 },
+      "profile": {
+        "type": "rectangle",
+        "center": [0, 0],
+        "width": "$width",
+        "height": "$height"
+      },
+      "depth": "$thickness"
+    },
+    {
+      "id": "center_hole",
+      "label": "中心通孔",
+      "kind": "hole",
+      "plane": { "base": "Top", "offset": 0 },
+      "positions": [[0, 0]],
+      "diameter": "$hole_d",
+      "through": true
+    },
+    {
+      "id": "corners",
+      "label": "四角圆角",
+      "kind": "fillet",
+      "radius": "$fillet_r",
+      "edges": {
+        "feature": "base",
+        "direction": "Y",
+        "expect": 4
+      }
+    }
+  ],
+  "checks": {
+    "bodyCount": 1,
+    "bbox": { "min": [-50, 0, -30], "max": [50, 10, 30] },
+    "bboxTolerance": 0.1,
+    "volume": 56643.81,
+    "volumeTolerance": 0.01
+  },
+  "outputs": {
+    "formats": ["step", "stl", "pdf"],
+    "overwrite": false
+  }
+}
