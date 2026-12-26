@@ -1,0 +1,103 @@
+{
+  "schema": 1,
+  "name": "悬臂座",
+  "units": "mm",
+  "summary": "按 J-1 悬臂座零件图建悬臂座：64×72×8 安装板、四角 R8、斜臂、Ø36/Ø22 轴座和安装孔。",
+  "assumptions": [
+    "轴座按外径 Ø36、内孔 Ø22H7、高 42 建；由 A-A 的 42 和 36 读数推出轴座顶面 Y=60、底面 Y=18，斜臂顶面 Y=54，轴座顶比斜臂顶高 6 mm。",
+    "96 是安装板外侧面到轴座中心线的距离；斜臂从安装板内侧 X=8 开始，下斜边从 (8,12) 到 (80,44)，上边延伸到轴座中心线 X=96，臂宽 16。",
+    "安装板为 64×72×8、四角 R8、2×Ø7 通孔；孔中心在 Y=36、Z=±23（横向间距 46、距底边 36）。",
+    "材料 1060 铝合金不写入 SolidWorks 材料属性；只建几何，不补图上没有的圆角或倒角。"
+  ],
+  "features": [
+    {
+      "id": "base",
+      "label": "安装板",
+      "kind": "extrude",
+      "operation": "boss",
+      "plane": { "base": "Right", "offset": 0 },
+      "profile": {
+        "type": "rectangle",
+        "center": [0, 36],
+        "width": 64,
+        "height": 72
+      },
+      "depth": 8,
+      "direction": "forward"
+    },
+    {
+      "id": "base_fillets",
+      "label": "安装板四角圆角",
+      "kind": "fillet",
+      "radius": 8,
+      "edges": {
+        "feature": "base",
+        "direction": "X",
+        "expect": 4
+      }
+    },
+    {
+      "id": "arm",
+      "label": "斜臂",
+      "kind": "extrude",
+      "operation": "boss",
+      "plane": { "base": "Front", "offset": 0 },
+      "profile": {
+        "type": "polygon",
+        "points": [
+          [8, 54],
+          [96, 54],
+          [96, 44],
+          [80, 44],
+          [8, 12]
+        ]
+      },
+      "depth": 16,
+      "direction": "symmetric"
+    },
+    {
+      "id": "boss",
+      "label": "轴座",
+      "kind": "extrude",
+      "operation": "boss",
+      "plane": { "base": "Top", "offset": 18 },
+      "profile": {
+        "type": "circle",
+        "center": [96, 0],
+        "diameter": 36
+      },
+      "depth": 42,
+      "direction": "forward"
+    },
+    {
+      "id": "boss_hole",
+      "label": "轴座孔",
+      "kind": "hole",
+      "plane": { "base": "Top", "offset": 60 },
+      "positions": [[96, 0]],
+      "diameter": 22,
+      "through": true
+    },
+    {
+      "id": "mount_holes",
+      "label": "安装孔",
+      "kind": "hole",
+      "plane": { "base": "Right", "offset": 0 },
+      "positions": [[-23, 36], [23, 36]],
+      "diameter": 7,
+      "through": true
+    }
+  ],
+  "checks": {
+    "bodyCount": 1,
+    "bbox": {
+      "min": [0, 0, -32],
+      "max": [114, 72, 32]
+    },
+    "bboxTolerance": 0.1
+  },
+  "outputs": {
+    "formats": ["step", "stl", "pdf"],
+    "overwrite": false
+  }
+}

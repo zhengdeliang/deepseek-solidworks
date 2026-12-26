@@ -1542,6 +1542,20 @@ namespace DshSolidWorks
             bool fixedNow = component.Fixed;
             try { fixedNow = component.Component.IsFixed(); } catch { }
             item["fixed"] = fixedNow;
+            try
+            {
+                object raw = component.Component.GetBox(false, false);
+                if (raw != null)
+                {
+                    double[] box = ReadVector6(raw, "component box");
+                    item["bbox"] = new Dictionary<string, object>
+                    {
+                        {"min", new object[] { Round(box[0] * MmPerM, 4), Round(box[1] * MmPerM, 4), Round(box[2] * MmPerM, 4) }},
+                        {"max", new object[] { Round(box[3] * MmPerM, 4), Round(box[4] * MmPerM, 4), Round(box[5] * MmPerM, 4) }}
+                    };
+                }
+            }
+            catch (Exception ex) { Log("component inspect box failed: " + ex.Message); }
             return item;
         }
 
@@ -1577,30 +1591,56 @@ namespace DshSolidWorks
         {
             double[] bbox = new double[] { 0, 0, 0, 0, 0, 0 };
             bool any = false;
+            IMathUtility math = app == null ? null : app.GetMathUtility() as IMathUtility;
             foreach (ComponentState component in b.Components)
             {
                 try
                 {
-                    object raw = component.Component.GetBox(false, false);
-                    if (raw == null) continue;
-                    double[] box = ReadVector6(raw, "component box");
-                    if (!any)
+                    IBody2 body = component.Component.GetBody() as IBody2;
+                    if (body == null || math == null) continue;
+                    double[] box = ReadVector6(body.GetBodyBox(), "body box");
+                    MathTransform transform = component.Component.Transform2 as MathTransform;
+                    if (transform == null) continue;
+                    for (int xi = 0; xi < 2; xi++)
                     {
-                        for (int i = 0; i < 6; i++) bbox[i] = box[i] * MmPerM;
-                        any = true;
-                    }
-                    else
-                    {
-                        for (int i = 0; i < 3; i++)
+                        for (int yi = 0; yi < 2; yi++)
                         {
-                            double min = box[i] * MmPerM;
-                            double max = box[i + 3] * MmPerM;
-                            if (min < bbox[i]) bbox[i] = min;
-                            if (max > bbox[i + 3]) bbox[i + 3] = max;
+                            for (int zi = 0; zi < 2; zi++)
+                            {
+                                double[] local = new double[]
+                                {
+                                    box[xi == 0 ? 0 : 3],
+                                    box[yi == 0 ? 1 : 4],
+                                    box[zi == 0 ? 2 : 5]
+                                };
+                                IMathPoint point = math.CreatePoint(local) as IMathPoint;
+                                if (point == null) continue;
+                                point = point.MultiplyTransform(transform) as IMathPoint;
+                                if (point == null) continue;
+                                double[] world = MathArray(point.ArrayData);
+                                if (!any)
+                                {
+                                    for (int i = 0; i < 3; i++)
+                                    {
+                                        bbox[i] = world[i] * MmPerM;
+                                        bbox[i + 3] = world[i] * MmPerM;
+                                    }
+                                    any = true;
+                                }
+                                else
+                                {
+                                    for (int i = 0; i < 3; i++)
+                                    {
+                                        double value = world[i] * MmPerM;
+                                        if (value < bbox[i]) bbox[i] = value;
+                                        if (value > bbox[i + 3]) bbox[i + 3] = value;
+                                    }
+                                }
+                            }
                         }
                     }
                 }
-                catch (Exception ex) { Log("component box failed: " + ex.Message); }
+                catch (Exception ex) { Log("component body box failed: " + ex.Message); }
             }
             Dictionary<string, object> metrics = new Dictionary<string, object>();
             metrics["componentCount"] = b.Components.Count;

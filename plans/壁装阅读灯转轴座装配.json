@@ -1,0 +1,146 @@
+{
+  "schema": 1,
+  "type": "assembly",
+  "name": "壁装阅读灯转轴座装配",
+  "units": "mm",
+  "summary": "按 J-3/J-4 把悬臂座、翻边轴套和灯臂插轴装成壁装阅读灯转轴座：轴套插入悬臂座轴座，插轴穿过轴套。",
+  "assumptions": [
+    "三件零件由本次按 J-1/J-2 新建，只装配、不修改零件。",
+    "配合按 J-3 分解图和 J-4 装配示意以及三件几何推定：翻边轴套的 Ø22 轴套体插入悬臂座 Ø22 轴座孔，法兰底面坐在轴座顶面；灯臂插轴的 Ø14 杆插入轴套 Ø14 孔，头部底面坐在轴套法兰顶面。",
+    "同轴配合的轴向是用零件局部 +Y 对齐装配 +Y，因此反向对齐；再加端面重合定轴向位置。轴套和插轴绕自身轴线的旋转自由度没有强制约束，零件均为轴对称。",
+    "材料 1060 铝合金未写入 SolidWorks 材料属性；装配图里的蓝/橙/绿颜色没有写进模型外观。"
+  ],
+  "components": [
+    {
+      "id": "base",
+      "label": "悬臂座",
+      "file": "models/悬臂座/悬臂座.SLDPRT",
+      "fixed": true
+    },
+    {
+      "id": "sleeve",
+      "label": "翻边轴套",
+      "file": "models/翻边轴套/翻边轴套.SLDPRT"
+    },
+    {
+      "id": "shaft",
+      "label": "灯臂插轴",
+      "file": "models/灯臂插轴/灯臂插轴.SLDPRT"
+    }
+  ],
+  "mates": [
+    {
+      "id": "sleeve_fit",
+      "label": "轴套入悬臂座孔",
+      "type": "concentric",
+      "align": "antialigned",
+      "refs": [
+        {
+          "component": "sleeve",
+          "cylindricalFace": {
+            "diameter": 22,
+            "center": [0, -8, 0],
+            "axis": [0, -1, 0],
+            "area": 2488.1414
+          }
+        },
+        {
+          "component": "base",
+          "cylindricalFace": {
+            "diameter": 22,
+            "center": [96, 0, 0],
+            "axis": [0, 1, 0],
+            "area": 2902.8316
+          }
+        }
+      ]
+    },
+    {
+      "id": "sleeve_seat",
+      "label": "轴套法兰坐落",
+      "type": "coincident",
+      "align": "antialigned",
+      "refs": [
+        {
+          "component": "sleeve",
+          "face": {
+            "normal": [0, -1, 0],
+            "point": [11, 36, 0],
+            "area": 326.7256
+          }
+        },
+        {
+          "component": "base",
+          "face": {
+            "normal": [0, 1, 0],
+            "point": [96, 60, 0],
+            "area": 637.7433
+          }
+        }
+      ]
+    },
+    {
+      "id": "shaft_fit",
+      "label": "插轴入轴套孔",
+      "type": "concentric",
+      "align": "antialigned",
+      "refs": [
+        {
+          "component": "shaft",
+          "cylindricalFace": {
+            "diameter": 14,
+            "center": [0, -11.2, 0],
+            "axis": [0, -1, 0],
+            "area": 1671.3273
+          }
+        },
+        {
+          "component": "sleeve",
+          "cylindricalFace": {
+            "diameter": 14,
+            "center": [0, 0, 0],
+            "axis": [0, 1, 0],
+            "area": 1759.2919
+          }
+        }
+      ]
+    },
+    {
+      "id": "shaft_seat",
+      "label": "插轴头部坐落",
+      "type": "coincident",
+      "align": "antialigned",
+      "refs": [
+        {
+          "component": "shaft",
+          "face": {
+            "normal": [0, -1, 0],
+            "point": [7, 38, 0],
+            "area": 160.2212
+          }
+        },
+        {
+          "component": "sleeve",
+          "face": {
+            "normal": [0, 1, 0],
+            "point": [15, 40, 0],
+            "area": 552.9203
+          }
+        }
+      ]
+    }
+  ],
+  "checks": {
+    "componentCount": 3,
+    "mateCount": 4,
+    "bbox": {
+      "min": [-57, -36, -32],
+      "max": [57, 46, 32]
+    },
+    "bboxTolerance": 0.1
+  },
+  "outputs": {
+    "formats": ["step"],
+    "overwrite": false
+  }
+}

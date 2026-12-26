@@ -1,0 +1,45 @@
+{
+  "schema": 1,
+  "name": "灯臂插轴",
+  "units": "mm",
+  "summary": "按 J-2 灯臂插轴零件图建实心阶梯轴：Ø14 杆长 38、Ø20 头部高 18，总长 56。",
+  "assumptions": [
+    "插轴为实心阶梯轴；下端 Ø14g6 杆长 38，上端 Ø20 头部高 18，总长 56。",
+    "零件原点放在插轴下端中心，轴线沿 Y；头部位于 Y=38～56。",
+    "材料 1060 铝合金不写入 SolidWorks 材料属性；按图不做额外倒角。"
+  ],
+  "features": [
+    {
+      "id": "shaft_body",
+      "label": "插轴主体",
+      "kind": "revolve",
+      "operation": "boss",
+      "plane": { "base": "Front", "offset": 0 },
+      "profile": {
+        "type": "polygon",
+        "points": [
+          [0, 0],
+          [7, 0],
+          [7, 38],
+          [10, 38],
+          [10, 56],
+          [0, 56]
+        ]
+      },
+      "axis": { "direction": "v", "position": 0 },
+      "angle": 360
+    }
+  ],
+  "checks": {
+    "bodyCount": 1,
+    "bbox": {
+      "min": [-10, 0, -10],
+      "max": [10, 56, 10]
+    },
+    "bboxTolerance": 0.1
+  },
+  "outputs": {
+    "formats": ["step", "stl", "pdf"],
+    "overwrite": false
+  }
+}

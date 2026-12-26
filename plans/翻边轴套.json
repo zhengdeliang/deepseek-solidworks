@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "name": "翻边轴套",
+  "units": "mm",
+  "summary": "按 J-2 翻边轴套零件图建轴套：上端 Ø30 翻边、Ø22 轴套体、Ø14H7 通孔，总长 40。",
+  "assumptions": [
+    "轴套总长 40；上端翻边厚 4、外径 Ø30；下方轴套体外径 Ø22k6、长 36；中心通孔 Ø14H7 通。",
+    "零件原点放在轴套下端中心，轴线沿 Y；翻边位于 Y=36～40。",
+    "材料 1060 铝合金不写入 SolidWorks 材料属性；按图不做额外倒角。"
+  ],
+  "features": [
+    {
+      "id": "sleeve_body",
+      "label": "轴套主体",
+      "kind": "revolve",
+      "operation": "boss",
+      "plane": { "base": "Front", "offset": 0 },
+      "profile": {
+        "type": "polygon",
+        "points": [
+          [0, 0],
+          [11, 0],
+          [11, 36],
+          [15, 36],
+          [15, 40],
+          [0, 40]
+        ]
+      },
+      "axis": { "direction": "v", "position": 0 },
+      "angle": 360
+    },
+    {
+      "id": "sleeve_bore",
+      "label": "轴套内孔",
+      "kind": "hole",
+      "plane": { "base": "Top", "offset": 40 },
+      "positions": [[0, 0]],
+      "diameter": 14,
+      "through": true
+    }
+  ],
+  "checks": {
+    "bodyCount": 1,
+    "bbox": {
+      "min": [-15, 0, -15],
+      "max": [15, 40, 15]
+    },
+    "bboxTolerance": 0.1
+  },
+  "outputs": {
+    "formats": ["step", "stl", "pdf"],
+    "overwrite": false
+  }
+}

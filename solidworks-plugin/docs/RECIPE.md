@@ -90,6 +90,7 @@
   - `{"circularEdge": {"diameter": 14, "center": [x, y, z], "axis": [x, y, z]}}`：圆边；按直径、中心/轴筛选，避免同直径多条边时歧义。
   - `{"cylindricalFace": {"diameter": 14, "center": [x, y, z], "axis": [x, y, z], "area": 879.6459}}`：圆柱面；按直径、轴心参考点/轴线、可选面积筛选。
 - 引用必须唯一匹配；匹配不到或匹配到多个都会停止，不猜。几何坐标都是**零件局部坐标系**，不要写装配后的世界坐标。先用 `sw_inspect_part` 只读探测零件，取 `referencePlanes`、`planarFaces`、`circularEdges`、`cylindricalFaces` 里的值。该工具把文件复制到 `.sw-harness` 临时区再打开，不会修改原零件。
+- 同轴/重合的 `align` 默认是 `aligned`。如果两件的局部 +Y 同向、但被选中的圆柱面轴向相反，`aligned` 可能把零件翻倒；这时用 `align: "antialigned"` 可以保持零件直立，再用端面重合定轴向。装配前先看 `sw_inspect_part` 返回的 `axis` 方向，别只看轴线平行。
 - 装配检查用 `componentCount`（顶层组件数）、`mateCount`（已加配合数）和 `bbox`（所有组件合并的全局包围盒）；`bodyCount` 和 `volume` 是单件专用，装配配方里会报错。至少给一项检查。
 - 装配配方的 `outputs.formats` 目前只允许 `step`；原生 `.SLDASM` 和 PNG 总是生成。装配体 PDF 预览和 STL 暂时不做。
 - 装配体只做顶层组件，不做子装配、柔性组件、BOM、爆炸视图、干涉检查、运动/接触或正式工程图。组件必须已存在；不根据装配图新建零件。

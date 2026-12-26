@@ -296,3 +296,19 @@ test('assembly recipe rejects mixed fields, bad components and bad mates', () =>
   assemblyRejects((r) => { r.checks = { bodyCount: 1 }; }, '不支持的字段');
   assemblyRejects((r) => { r.outputs.formats = ['step', 'pdf']; }, '暂时只支持 step');
 });
+
+test('wall lamp part and assembly recipes parse', () => {
+  const names = ['悬臂座', '翻边轴套', '灯臂插轴'];
+  for (const name of names) {
+    const parsed = parseRecipeText(fs.readFileSync(path.join(root, 'plans', `${name}.json`), 'utf8'));
+    assert.equal(parsed.normalized.kind, 'part');
+    assert.equal(parsed.normalized.features.length > 0, true);
+    assert.equal(parsed.normalized.checks.bodyCount, 1);
+  }
+  const assembly = parseRecipeText(fs.readFileSync(path.join(root, 'plans', '壁装阅读灯转轴座装配.json'), 'utf8'));
+  assert.equal(assembly.normalized.kind, 'assembly');
+  assert.equal(assembly.normalized.components.length, 3);
+  assert.equal(assembly.normalized.mates.length, 4);
+  assert.equal(assembly.normalized.mates[0].align, 'antialigned');
+  assert.equal(assembly.normalized.checks.mateCount, 4);
+});
