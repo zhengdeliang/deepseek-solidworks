@@ -50,8 +50,10 @@ namespace DshSolidWorks
     public class BuildState
     {
         public string Id;
+        public string Kind = "part";
         public string Name;
         public IModelDoc2 Doc;
+        public IAssemblyDoc Assembly;
         public string Title;
         public string CurrentPath;
         public string CheckpointDir;
@@ -62,6 +64,45 @@ namespace DshSolidWorks
         public Dictionary<string, IFeature> FeatureObjects = new Dictionary<string, IFeature>();
         public Dictionary<string, string> BasePlaneNames = new Dictionary<string, string>();
         public Dictionary<string, DatumPlaneState> DatumPlanes = new Dictionary<string, DatumPlaneState>();
+        public List<ComponentState> Components = new List<ComponentState>();
+        public List<MateState> Mates = new List<MateState>();
+        public int AppliedMates = 0;
+    }
+
+    public class ComponentState
+    {
+        public string Id;
+        public string Label;
+        public string File;
+        public string SwName;
+        public bool Fixed;
+        public Component2 Component;
+    }
+
+    public class MateRefState
+    {
+        public ComponentState Component;
+        public IEntity Entity;
+        public IFeature Feature;
+        public string Kind;
+    }
+
+    public class MateState
+    {
+        public string Id;
+        public string Label;
+        public string Type;
+        public int MateType;
+        public int Align;
+        public bool Flip;
+        public double Distance;
+        public Dictionary<string, object> RefADef;
+        public Dictionary<string, object> RefBDef;
+        public MateRefState RefA;
+        public MateRefState RefB;
+        public string Status = "pending";
+        public string SwName;
+        public string Error;
     }
 
     public class DatumPlaneState
@@ -271,6 +312,45 @@ namespace DshSolidWorks
                 }
             }
             catch (Exception ex) { Log("template scan failed: " + ex.Message); }
+            return null;
+        }
+
+        private string FindAssemblyTemplate(string provided)
+        {
+            if (!string.IsNullOrEmpty(provided) && File.Exists(provided)) return provided;
+            try
+            {
+                string fromApp = app == null ? null
+                    : app.GetUserPreferenceStringValue((int)swUserPreferenceStringValue_e.swDefaultTemplateAssembly);
+                if (!string.IsNullOrEmpty(fromApp) && File.Exists(fromApp)) return fromApp;
+            }
+            catch (Exception ex) { Log("assembly template preference lookup failed: " + ex.Message); }
+            try
+            {
+                string pattern = "*.asmdot";
+                string preferred = "gb_assembly.asmdot";
+                List<string> roots = new List<string>();
+                roots.Add(@"C:\ProgramData\SOLIDWORKS");
+                string roaming = System.Environment.GetFolderPath(System.Environment.SpecialFolder.ApplicationData);
+                if (!string.IsNullOrEmpty(roaming)) roots.Add(Path.Combine(roaming, "SOLIDWORKS"));
+                foreach (string root in roots)
+                {
+                    if (!Directory.Exists(root)) continue;
+                    string[] dirs = Directory.GetDirectories(root, "SOLIDWORKS *");
+                    System.Array.Sort(dirs);
+                    System.Array.Reverse(dirs);
+                    foreach (string dir in dirs)
+                    {
+                        string templates = Path.Combine(dir, "templates");
+                        if (!Directory.Exists(templates)) continue;
+                        string preferredPath = Path.Combine(templates, preferred);
+                        if (File.Exists(preferredPath)) return preferredPath;
+                        string[] files = Directory.GetFiles(templates, pattern);
+                        if (files.Length > 0) return files[0];
+                    }
+                }
+            }
+            catch (Exception ex) { Log("assembly template scan failed: " + ex.Message); }
             return null;
         }
 
@@ -1337,6 +1417,7 @@ namespace DshSolidWorks
 
         private object Metrics(BuildState b)
         {
+            if (b.Kind == "assembly") return AssemblyMetrics(b);
             int bodyCount = GetBodyCount(b);
             double[] bbox = new double[] { 0, 0, 0, 0, 0, 0 };
             if (bodyCount > 0)
@@ -1441,6 +1522,498 @@ namespace DshSolidWorks
                 throw new BridgeError("FEATURE_FAILED", "特征创建后带有错误码 " + error + "。", step, false);
         }
 
+        private ComponentState FindComponent(BuildState b, string id)
+        {
+            foreach (ComponentState component in b.Components)
+            {
+                if (component.Id == id)
+                    return component;
+            }
+            throw new BridgeError("COMPONENT_NOT_FOUND", "找不到组件 " + id + "。");
+        }
+
+        private object ComponentInfo(ComponentState component)
+        {
+            Dictionary<string, object> item = new Dictionary<string, object>();
+            item["id"] = component.Id;
+            item["label"] = component.Label;
+            item["file"] = component.File;
+            item["swName"] = component.SwName;
+            bool fixedNow = component.Fixed;
+            try { fixedNow = component.Component.IsFixed(); } catch { }
+            item["fixed"] = fixedNow;
+            return item;
+        }
+
+        private object ComponentList(BuildState b)
+        {
+            List<object> list = new List<object>();
+            foreach (ComponentState component in b.Components)
+                list.Add(ComponentInfo(component));
+            return list.ToArray();
+        }
+
+        private object MateInfo(MateState mate)
+        {
+            Dictionary<string, object> item = new Dictionary<string, object>();
+            item["id"] = mate.Id;
+            item["label"] = mate.Label;
+            item["type"] = mate.Type;
+            item["status"] = mate.Status;
+            item["swName"] = mate.SwName;
+            item["error"] = mate.Error;
+            return item;
+        }
+
+        private object MateList(BuildState b)
+        {
+            List<object> list = new List<object>();
+            foreach (MateState mate in b.Mates)
+                list.Add(MateInfo(mate));
+            return list.ToArray();
+        }
+
+        private object AssemblyMetrics(BuildState b)
+        {
+            double[] bbox = new double[] { 0, 0, 0, 0, 0, 0 };
+            bool any = false;
+            foreach (ComponentState component in b.Components)
+            {
+                try
+                {
+                    object raw = component.Component.GetBox(false, false);
+                    if (raw == null) continue;
+                    double[] box = ReadVector6(raw, "component box");
+                    if (!any)
+                    {
+                        for (int i = 0; i < 6; i++) bbox[i] = box[i] * MmPerM;
+                        any = true;
+                    }
+                    else
+                    {
+                        for (int i = 0; i < 3; i++)
+                        {
+                            double min = box[i] * MmPerM;
+                            double max = box[i + 3] * MmPerM;
+                            if (min < bbox[i]) bbox[i] = min;
+                            if (max > bbox[i + 3]) bbox[i + 3] = max;
+                        }
+                    }
+                }
+                catch (Exception ex) { Log("component box failed: " + ex.Message); }
+            }
+            Dictionary<string, object> metrics = new Dictionary<string, object>();
+            metrics["componentCount"] = b.Components.Count;
+            metrics["mateCount"] = b.AppliedMates;
+            metrics["bbox"] = new Dictionary<string, object>
+            {
+                {"min", new object[] { Round(bbox[0], 4), Round(bbox[1], 4), Round(bbox[2], 4) }},
+                {"max", new object[] { Round(bbox[3], 4), Round(bbox[4], 4), Round(bbox[5], 4) }}
+            };
+            return metrics;
+        }
+
+        private static double[] NormalizeVector(double[] vector)
+        {
+            double length = Math.Sqrt(vector[0] * vector[0] + vector[1] * vector[1] + vector[2] * vector[2]);
+            if (length < 1e-12) return new double[] { 0, 0, 0 };
+            return new double[] { vector[0] / length, vector[1] / length, vector[2] / length };
+        }
+
+        private MateRefState ResolveMateRef(BuildState b, Dictionary<string, object> refDict, int index, string mateId)
+        {
+            string componentId = Str(refDict, "component", "");
+            ComponentState component = FindComponent(b, componentId);
+            IComponent2 comp = component.Component as IComponent2;
+            object planeObj = Field(refDict, "plane");
+            if (planeObj != null)
+            {
+                string planeName = Convert.ToString(planeObj);
+                IFeature feature = comp.FeatureByName(planeName) as IFeature;
+                if (feature == null) throw new BridgeError("MATE_REF_NOT_FOUND", "组件 " + component.Label + " 里找不到参考平面 " + planeName + "。");
+                string type = feature.GetTypeName2();
+                if (type != "RefPlane") throw new BridgeError("MATE_REF_FAILED", "组件 " + component.Label + " 的 " + planeName + " 不是参考平面。");
+                return new MateRefState { Component = component, Feature = feature, Kind = "plane" };
+            }
+            object bodyObj = null;
+            try { bodyObj = comp.GetBody(); }
+            catch (Exception ex) { throw new BridgeError("MATE_REF_FAILED", "读取组件 " + component.Label + " 的实体失败：" + ex.Message); }
+            IBody2 body = bodyObj as IBody2;
+            if (body == null) throw new BridgeError("MATE_REF_FAILED", "组件 " + component.Label + " 没有可用的实体。");
+            object faceObj = Field(refDict, "face");
+            if (faceObj != null)
+            {
+                Dictionary<string, object> face = Dict(faceObj, "face");
+                double[] normal = NormalizeVector(MathArray(Field(face, "normal")));
+                double[] point = MathArray(Field(face, "point"));
+                double tolerance = Num(face, "tolerance", 0.1);
+                bool hasArea = Field(face, "area") != null;
+                double area = hasArea ? Num(face, "area", 0.0) : 0.0;
+                double areaTolerance = Num(face, "areaTolerance", 0.1);
+                List<IFace2> matches = new List<IFace2>();
+                object[] faces = body.GetFaces() as object[];
+                if (faces != null)
+                {
+                    foreach (object fo in faces)
+                    {
+                        IFace2 candidate = fo as IFace2;
+                        if (candidate == null) continue;
+                        ISurface surface = candidate.GetSurface() as ISurface;
+                        if (surface == null || !surface.IsPlane()) continue;
+                        double[] pp = MathArray(surface.PlaneParams);
+                        if (pp == null || pp.Length < 6) continue;
+                        double[] fn = NormalizeVector(new double[] { pp[0], pp[1], pp[2] });
+                        double dot = fn[0] * normal[0] + fn[1] * normal[1] + fn[2] * normal[2];
+                        if (dot < 0.999) continue;
+                        double dx = point[0] - pp[3] * MmPerM;
+                        double dy = point[1] - pp[4] * MmPerM;
+                        double dz = point[2] - pp[5] * MmPerM;
+                        double distance = Math.Abs(dx * normal[0] + dy * normal[1] + dz * normal[2]);
+                        if (distance > tolerance) continue;
+                        if (hasArea)
+                        {
+                            double actualArea = candidate.GetArea() * 1000000.0;
+                            if (Math.Abs(actualArea - area) > areaTolerance) continue;
+                        }
+                        matches.Add(candidate);
+                    }
+                }
+                if (matches.Count != 1)
+                    throw new BridgeError("MATE_REF_AMBIGUOUS", "组件 " + component.Label + " 的平面引用匹配到 " + matches.Count + " 个面，需要唯一匹配。");
+                return new MateRefState { Component = component, Entity = matches[0] as IEntity, Kind = "face" };
+            }
+            object cylinderObj = Field(refDict, "cylindricalFace");
+            if (cylinderObj != null)
+            {
+                Dictionary<string, object> cylinder = Dict(cylinderObj, "cylindricalFace");
+                double diameter = Num(cylinder, "diameter", 0.0);
+                double tolerance = Num(cylinder, "tolerance", 0.1);
+                double[] wantedCenter = Field(cylinder, "center") == null ? null : MathArray(Field(cylinder, "center"));
+                double[] wantedAxis = Field(cylinder, "axis") == null ? null : NormalizeVector(MathArray(Field(cylinder, "axis")));
+                bool hasArea = Field(cylinder, "area") != null;
+                double area = hasArea ? Num(cylinder, "area", 0.0) : 0.0;
+                double areaTolerance = Num(cylinder, "areaTolerance", 0.1);
+                List<IFace2> matches = new List<IFace2>();
+                object[] faces = body.GetFaces() as object[];
+                if (faces != null)
+                {
+                    foreach (object fo in faces)
+                    {
+                        IFace2 candidate = fo as IFace2;
+                        if (candidate == null) continue;
+                        ISurface surface = candidate.GetSurface() as ISurface;
+                        if (surface == null || !surface.IsCylinder()) continue;
+                        double[] cp = MathArray(surface.CylinderParams);
+                        if (cp == null || cp.Length < 7) continue;
+                        double actualDiameter = cp[6] * 2 * MmPerM;
+                        if (Math.Abs(actualDiameter - diameter) > tolerance) continue;
+                        if (wantedCenter != null)
+                        {
+                            double dx = cp[0] * MmPerM - wantedCenter[0];
+                            double dy = cp[1] * MmPerM - wantedCenter[1];
+                            double dz = cp[2] * MmPerM - wantedCenter[2];
+                            if (Math.Sqrt(dx * dx + dy * dy + dz * dz) > tolerance) continue;
+                        }
+                        if (wantedAxis != null)
+                        {
+                            double[] actualAxis = NormalizeVector(new double[] { cp[3], cp[4], cp[5] });
+                            double dot = Math.Abs(actualAxis[0] * wantedAxis[0] + actualAxis[1] * wantedAxis[1] + actualAxis[2] * wantedAxis[2]);
+                            if (dot < 0.999) continue;
+                        }
+                        if (hasArea)
+                        {
+                            double actualArea = candidate.GetArea() * 1000000.0;
+                            if (Math.Abs(actualArea - area) > areaTolerance) continue;
+                        }
+                        matches.Add(candidate);
+                    }
+                }
+                if (matches.Count != 1)
+                    throw new BridgeError("MATE_REF_AMBIGUOUS", "组件 " + component.Label + " 的圆柱面引用匹配到 " + matches.Count + " 个面，需要唯一匹配。");
+                return new MateRefState { Component = component, Entity = matches[0] as IEntity, Kind = "cylindricalFace" };
+            }
+            object circleObj = Field(refDict, "circularEdge");
+            if (circleObj != null)
+            {
+                Dictionary<string, object> circle = Dict(circleObj, "circularEdge");
+                double diameter = Num(circle, "diameter", 0.0);
+                double tolerance = Num(circle, "tolerance", 0.1);
+                double[] wantedCenter = Field(circle, "center") == null ? null : MathArray(Field(circle, "center"));
+                double[] wantedAxis = Field(circle, "axis") == null ? null : NormalizeVector(MathArray(Field(circle, "axis")));
+                List<IEdge> matches = new List<IEdge>();
+                object[] edges = body.GetEdges() as object[];
+                if (edges != null)
+                {
+                    foreach (object eo in edges)
+                    {
+                        IEdge candidate = eo as IEdge;
+                        if (candidate == null) continue;
+                        ICurve curve = candidate.GetCurve() as ICurve;
+                        if (curve == null || !curve.IsCircle()) continue;
+                        double[] cp = MathArray(curve.CircleParams);
+                        if (cp == null || cp.Length < 7) continue;
+                        double actualDiameter = cp[6] * 2 * MmPerM;
+                        if (Math.Abs(actualDiameter - diameter) > tolerance) continue;
+                        if (wantedCenter != null)
+                        {
+                            double dx = cp[0] * MmPerM - wantedCenter[0];
+                            double dy = cp[1] * MmPerM - wantedCenter[1];
+                            double dz = cp[2] * MmPerM - wantedCenter[2];
+                            if (Math.Sqrt(dx * dx + dy * dy + dz * dz) > tolerance) continue;
+                        }
+                        if (wantedAxis != null)
+                        {
+                            double[] actualAxis = NormalizeVector(new double[] { cp[3], cp[4], cp[5] });
+                            double dot = Math.Abs(actualAxis[0] * wantedAxis[0] + actualAxis[1] * wantedAxis[1] + actualAxis[2] * wantedAxis[2]);
+                            if (dot < 0.999) continue;
+                        }
+                        matches.Add(candidate);
+                    }
+                }
+                if (matches.Count != 1)
+                    throw new BridgeError("MATE_REF_AMBIGUOUS", "组件 " + component.Label + " 的圆边引用匹配到 " + matches.Count + " 条边，需要唯一匹配。");
+                return new MateRefState { Component = component, Entity = matches[0] as IEntity, Kind = "circularEdge" };
+            }
+            throw new BridgeError("MATE_REF_FAILED", "配合 " + mateId + " 的第 " + (index + 1) + " 个引用没有 plane、face、circularEdge 或 cylindricalFace。");
+        }
+
+        private bool SelectMateRef(MateRefState reference, bool append, SelectData data)
+        {
+            if (reference == null) return false;
+            if (reference.Entity != null) return ((IEntity)reference.Entity).Select4(append, data);
+            if (reference.Feature != null) return reference.Feature.Select2(append, 0);
+            return false;
+        }
+
+        public object BeginAssembly(Dictionary<string, object> p)
+        {
+            string buildId = Str(p, "buildId", "");
+            if (buildId == "") throw new BridgeError("BAD_REQUEST", "buildId 不能为空");
+            if (builds.ContainsKey(buildId)) throw new BridgeError("BUILD_EXISTS", "这个装配批次已经存在。");
+            string assemblyTemplate = FindAssemblyTemplate(Str(p, "assemblyTemplate", null));
+            if (string.IsNullOrEmpty(assemblyTemplate))
+                throw new BridgeError("NO_TEMPLATE", "找不到装配体模板。请在插件配置里填写 assemblyTemplate。");
+            Connect(Str(p, "solidworksExecutable", null), true);
+            object created = null;
+            try { created = app.NewDocument(assemblyTemplate, 0, 0, 0); }
+            catch (Exception ex) { throw new BridgeError("NEW_ASSEMBLY_FAILED", "新建装配体失败：" + ex.Message); }
+            IModelDoc2 doc = created as IModelDoc2;
+            IAssemblyDoc assy = doc as IAssemblyDoc;
+            if (doc == null || assy == null) throw new BridgeError("NEW_ASSEMBLY_FAILED", "SolidWorks 没有创建出装配体。");
+            try { doc.SetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swUnitSystem, (int)swUnitSystem_e.swUnitSystem_MMGS); }
+            catch (Exception ex) { Log("unit setting failed: " + ex.Message); }
+            BuildState b = new BuildState();
+            b.Id = buildId;
+            b.Kind = "assembly";
+            b.Name = Str(p, "assemblyName", "assembly");
+            b.Doc = doc;
+            b.Assembly = assy;
+            b.Title = doc.GetTitle();
+            try { b.CurrentPath = doc.GetPathName(); } catch { }
+            b.CheckpointDir = Str(p, "checkpointDir", null);
+            b.StagingDir = Str(p, "stagingDir", null);
+            Activate(b);
+
+            object componentsObj = Field(p, "components");
+            object[] componentArray = componentsObj == null ? new object[0] : AsArray(componentsObj, "components");
+            for (int i = 0; i < componentArray.Length; i++)
+            {
+                Dictionary<string, object> item = Dict(componentArray[i], "components[" + i + "]");
+                string id = Str(item, "id", "");
+                string label = Str(item, "label", id);
+                string file = Str(item, "file", "");
+                if (!File.Exists(file)) throw new BridgeError("COMPONENT_NOT_FOUND", "找不到装配零件：" + file);
+                IModelDoc2 loadedPart = app.GetOpenDocumentByName(file) as IModelDoc2;
+                if (loadedPart == null)
+                {
+                    int openErrors = 0, openWarnings = 0;
+                    try
+                    {
+                        loadedPart = app.OpenDoc6(file, (int)swDocumentTypes_e.swDocPART,
+                            (int)swOpenDocOptions_e.swOpenDocOptions_Silent, "", ref openErrors, ref openWarnings) as IModelDoc2;
+                    }
+                    catch (Exception ex) { throw new BridgeError("COMPONENT_OPEN_FAILED", "先打开组件 " + label + " 失败：" + ex.Message); }
+                    if (loadedPart == null)
+                        throw new BridgeError("COMPONENT_OPEN_FAILED", "先打开组件 " + label + " 失败（错误 " + openErrors + "，警告 " + openWarnings + "）。");
+                }
+                Activate(b);
+                double x = 0, y = 0, z = 0;
+                if (Field(item, "position") != null)
+                {
+                    double[] position = MathArray(Field(item, "position"));
+                    if (position.Length >= 3)
+                    {
+                        x = position[0] / MmPerM;
+                        y = position[1] / MmPerM;
+                        z = position[2] / MmPerM;
+                    }
+                }
+                int beforeCount = assy.GetComponentCount(true);
+                Component2 comp = null;
+                int after5 = beforeCount;
+                int after4 = beforeCount;
+                try { comp = assy.AddComponent5(file, 0, "", false, "", x, y, z); }
+                catch (Exception ex) { throw new BridgeError("COMPONENT_INSERT_FAILED", "插入组件 " + label + " 失败：" + ex.Message); }
+                after5 = assy.GetComponentCount(true);
+                if (comp == null)
+                {
+                    object[] inserted = assy.GetComponents(true) as object[];
+                    if (inserted != null && inserted.Length > beforeCount)
+                        comp = inserted[inserted.Length - 1] as Component2;
+                }
+                if (comp == null)
+                {
+                    try { comp = assy.AddComponent4(file, "", x, y, z); }
+                    catch (Exception ex) { throw new BridgeError("COMPONENT_INSERT_FAILED", "插入组件 " + label + " 失败：" + ex.Message); }
+                    after4 = assy.GetComponentCount(true);
+                    if (comp == null)
+                    {
+                        object[] inserted = assy.GetComponents(true) as object[];
+                        if (inserted != null && inserted.Length > beforeCount)
+                            comp = inserted[inserted.Length - 1] as Component2;
+                    }
+                }
+                if (comp == null) throw new BridgeError("COMPONENT_INSERT_FAILED", "SolidWorks 没有插入组件 " + label + "（插入前 " + beforeCount + " 个，AddComponent5 后 " + after5 + " 个，AddComponent4 后 " + after4 + " 个）。");
+                try { comp.Name2 = label; } catch (Exception ex) { Log("component rename failed: " + ex.Message); }
+                bool fixedWanted = Bool(item, "fixed", false);
+                try
+                {
+                    b.Doc.ClearSelection2(true);
+                    ISelectionMgr selection = b.Doc.SelectionManager as ISelectionMgr;
+                    SelectData data = selection.CreateSelectData() as SelectData;
+                    bool selected = false;
+                    try { selected = comp.Select4(false, data, false); } catch { }
+                    if (!selected) { try { selected = comp.Select2(false, 0); } catch { } }
+                    if (selected)
+                    {
+                        if (fixedWanted) assy.FixComponent();
+                        else assy.UnfixComponent();
+                    }
+                    b.Doc.ClearSelection2(true);
+                }
+                catch (Exception ex) { Log("component fixing failed: " + ex.Message); }
+                ComponentState state = new ComponentState();
+                state.Id = id;
+                state.Label = label;
+                state.File = file;
+                state.Fixed = fixedWanted;
+                state.Component = comp;
+                try { state.SwName = comp.Name2; } catch { state.SwName = label; }
+                b.Components.Add(state);
+            }
+            try { assy.ResolveAllLightweight(); } catch (Exception ex) { Log("resolve lightweight failed: " + ex.Message); }
+
+            object matesObj = Field(p, "mates");
+            object[] mateArray = matesObj == null ? new object[0] : AsArray(matesObj, "mates");
+            for (int i = 0; i < mateArray.Length; i++)
+            {
+                Dictionary<string, object> item = Dict(mateArray[i], "mates[" + i + "]");
+                string id = Str(item, "id", "mate_" + i);
+                string label = Str(item, "label", id);
+                string type = Str(item, "type", "");
+                object[] refs = AsArray(Field(item, "refs"), "mates[" + i + "].refs");
+                if (refs.Length != 2) throw new BridgeError("BAD_REQUEST", "配合 " + label + " 必须正好有两个引用。");
+                MateState mate = new MateState();
+                mate.Id = id;
+                mate.Label = label;
+                mate.Type = type;
+                mate.MateType = type == "concentric"
+                    ? (int)swMateType_e.swMateCONCENTRIC
+                    : type == "distance" ? (int)swMateType_e.swMateDISTANCE : (int)swMateType_e.swMateCOINCIDENT;
+                mate.Align = Str(item, "align", "aligned") == "antialigned"
+                    ? (int)swMateAlign_e.swMateAlignANTI_ALIGNED
+                    : (int)swMateAlign_e.swMateAlignALIGNED;
+                mate.Flip = Bool(item, "flip", false);
+                mate.Distance = Num(item, "distance", 0.0) / MmPerM;
+                mate.RefADef = Dict(refs[0], "mates[" + i + "].refs[0]");
+                mate.RefBDef = Dict(refs[1], "mates[" + i + "].refs[1]");
+                b.Mates.Add(mate);
+            }
+
+            builds[buildId] = b;
+            Dictionary<string, object> result = new Dictionary<string, object>();
+            result["buildId"] = b.Id;
+            result["kind"] = "assembly";
+            result["title"] = b.Title;
+            result["assemblyName"] = b.Name;
+            result["template"] = assemblyTemplate;
+            result["units"] = "mm";
+            result["components"] = ComponentList(b);
+            result["componentCount"] = b.Components.Count;
+            result["mateCount"] = b.Mates.Count;
+            return result;
+        }
+
+        public object AddMate(Dictionary<string, object> p)
+        {
+            string buildId = Str(p, "buildId", "");
+            BuildState b;
+            if (!builds.TryGetValue(buildId, out b)) throw new BridgeError("NO_BUILD", "找不到装配批次。");
+            int index = (int)Num(p, "index", -1);
+            if (index < 0 || index >= b.Mates.Count) throw new BridgeError("BAD_REQUEST", "配合序号超出范围。");
+            MateState mate = b.Mates[index];
+            if (mate.Status == "applied") throw new BridgeError("MATE_ALREADY_APPLIED", "配合 " + mate.Label + " 已经加过。");
+            Activate(b);
+            ClearSelection(b.Doc);
+            mate.RefA = ResolveMateRef(b, mate.RefADef, 0, mate.Id);
+            mate.RefB = ResolveMateRef(b, mate.RefBDef, 1, mate.Id);
+            ISelectionMgr selection = b.Doc.SelectionManager as ISelectionMgr;
+            SelectData data = selection.CreateSelectData() as SelectData;
+            if (!SelectMateRef(mate.RefA, false, data))
+                throw new BridgeError("SELECT_FAILED", "选不中配合 " + mate.Label + " 的第一个引用。");
+            if (!SelectMateRef(mate.RefB, true, data))
+                throw new BridgeError("SELECT_FAILED", "选不中配合 " + mate.Label + " 的第二个引用。");
+            int errorStatus = 0;
+            Mate2 created = null;
+            try
+            {
+                created = b.Assembly.AddMate3(mate.MateType, mate.Align, mate.Flip, mate.Distance,
+                    0, 0, 0, 0, 0, 0, 0, false, out errorStatus);
+            }
+            catch (Exception ex)
+            {
+                throw new BridgeError("MATE_FAILED", "添加配合 " + mate.Label + " 失败：" + ex.Message);
+            }
+            ClearSelection(b.Doc);
+            bool mateSucceeded = created != null &&
+                (errorStatus == (int)swAddMateError_e.swAddMateError_NoError || errorStatus == 0);
+            if (!mateSucceeded)
+            {
+                mate.Status = "failed";
+                mate.Error = "错误码 " + errorStatus;
+                throw new BridgeError("MATE_FAILED", "添加配合 " + mate.Label + " 失败，SolidWorks 返回错误码 " + errorStatus + "。");
+            }
+            try { b.Doc.ForceRebuild3(false); } catch { }
+            IFeature mateFeature = FindLastFeatureOfType(b.Doc, "Mate");
+            if (mateFeature == null)
+            {
+                try
+                {
+                    IFeature last = b.Doc.FeatureByPositionReverse(0) as IFeature;
+                    if (last != null && (last.GetTypeName2() ?? "").IndexOf("Mate", StringComparison.OrdinalIgnoreCase) >= 0)
+                        mateFeature = last;
+                }
+                catch { }
+            }
+            if (mateFeature != null)
+            {
+                try { mateFeature.Name = mate.Label; mate.SwName = mateFeature.Name; }
+                catch { try { mate.SwName = mateFeature.Name; } catch { } }
+            }
+            mate.Status = "applied";
+            mate.Error = null;
+            b.AppliedMates += 1;
+            Dictionary<string, object> result = new Dictionary<string, object>();
+            result["id"] = mate.Id;
+            result["label"] = mate.Label;
+            result["type"] = mate.Type;
+            result["status"] = mate.Status;
+            result["swName"] = mate.SwName;
+            result["appliedMates"] = b.AppliedMates;
+            result["checkpoint"] = null;
+            return result;
+        }
+
         public object Status(Dictionary<string, object> p)
         {
             string path = FindExecutable(Str(p, "solidworksExecutable", null));
@@ -1459,8 +2032,169 @@ namespace DshSolidWorks
             result["running"] = processes != null && processes.Length > 0;
             result["partTemplate"] = FindTemplate(false, Str(p, "partTemplate", null));
             result["drawingTemplate"] = FindTemplate(true, Str(p, "drawingTemplate", null));
+            result["assemblyTemplate"] = FindAssemblyTemplate(Str(p, "assemblyTemplate", null));
             result["windows"] = System.Environment.OSVersion.VersionString;
             return result;
+        }
+
+        public object InspectPart(Dictionary<string, object> p)
+        {
+            string partPath = Str(p, "partPath", "");
+            if (string.IsNullOrEmpty(partPath)) throw new BridgeError("BAD_REQUEST", "缺少 partPath");
+            if (!File.Exists(partPath)) throw new BridgeError("PART_NOT_FOUND", "找不到零件文件：" + partPath);
+            Connect(Str(p, "solidworksExecutable", null), true);
+            IModelDoc2 existing = app.GetOpenDocumentByName(partPath) as IModelDoc2;
+            bool opened = false;
+            IModelDoc2 doc = existing;
+            if (doc == null)
+            {
+                int errors = 0, warnings = 0;
+                try
+                {
+                    doc = app.OpenDoc6(partPath, (int)swDocumentTypes_e.swDocPART,
+                        (int)swOpenDocOptions_e.swOpenDocOptions_ReadOnly, "", ref errors, ref warnings) as IModelDoc2;
+                }
+                catch (Exception ex)
+                {
+                    throw new BridgeError("PART_OPEN_FAILED", "读取零件失败：" + ex.Message);
+                }
+                if (doc == null)
+                    throw new BridgeError("PART_OPEN_FAILED", "SolidWorks 打不开这个零件（错误 " + errors + "，警告 " + warnings + "）。");
+                opened = true;
+            }
+            try
+            {
+                IPartDoc part = doc as IPartDoc;
+                if (part == null) throw new BridgeError("PART_OPEN_FAILED", "文件不是零件文档。");
+                Dictionary<string, object> result = new Dictionary<string, object>();
+                result["title"] = doc.GetTitle();
+                result["path"] = doc.GetPathName();
+                result["alreadyOpen"] = !opened;
+                result["features"] = PartFeatures(doc);
+                result["referencePlanes"] = PartFeatureNames(doc, "RefPlane");
+                result["referenceAxes"] = PartFeatureNames(doc, "RefAxis");
+                object rawBox = part.GetPartBox(true);
+                double[] bbox = ReadVector6(rawBox, "part box");
+                result["bbox"] = new Dictionary<string, object>
+                {
+                    {"min", new object[] { Round(bbox[0] * MmPerM, 4), Round(bbox[1] * MmPerM, 4), Round(bbox[2] * MmPerM, 4) }},
+                    {"max", new object[] { Round(bbox[3] * MmPerM, 4), Round(bbox[4] * MmPerM, 4), Round(bbox[5] * MmPerM, 4) }}
+                };
+                object[] bodies = part.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
+                result["solidBodies"] = bodies == null ? 0 : bodies.Length;
+                List<object> circles = new List<object>();
+                List<object> faces = new List<object>();
+                List<object> cylinders = new List<object>();
+                if (bodies != null)
+                {
+                    foreach (object bodyObj in bodies)
+                    {
+                        IBody2 body = bodyObj as IBody2;
+                        if (body == null) continue;
+                        object[] edges = body.GetEdges() as object[];
+                        if (edges != null)
+                        {
+                            foreach (object edgeObj in edges)
+                            {
+                                IEdge edge = edgeObj as IEdge;
+                                if (edge == null) continue;
+                                ICurve curve = edge.GetCurve() as ICurve;
+                                if (curve == null || !curve.IsCircle()) continue;
+                                double[] cp = MathArray(curve.CircleParams);
+                                if (cp == null || cp.Length < 7) continue;
+                                Dictionary<string, object> item = new Dictionary<string, object>();
+                                item["diameter"] = Round(cp[6] * 2 * MmPerM, 4);
+                                item["center"] = new object[] { Round(cp[0] * MmPerM, 4), Round(cp[1] * MmPerM, 4), Round(cp[2] * MmPerM, 4) };
+                                item["axis"] = new object[] { Round(cp[3], 6), Round(cp[4], 6), Round(cp[5], 6) };
+                                circles.Add(item);
+                            }
+                        }
+                        object[] faceObjs = body.GetFaces() as object[];
+                        if (faceObjs != null)
+                        {
+                            foreach (object faceObj in faceObjs)
+                            {
+                                IFace2 face = faceObj as IFace2;
+                                if (face == null) continue;
+                                ISurface surface = face.GetSurface() as ISurface;
+                                if (surface == null) continue;
+                                if (surface.IsCylinder())
+                                {
+                                    double[] cp = MathArray(surface.CylinderParams);
+                                    if (cp != null && cp.Length >= 7)
+                                    {
+                                        Dictionary<string, object> cylinder = new Dictionary<string, object>();
+                                        cylinder["diameter"] = Round(cp[6] * 2 * MmPerM, 4);
+                                        cylinder["center"] = new object[] { Round(cp[0] * MmPerM, 4), Round(cp[1] * MmPerM, 4), Round(cp[2] * MmPerM, 4) };
+                                        cylinder["axis"] = new object[] { Round(cp[3], 6), Round(cp[4], 6), Round(cp[5], 6) };
+                                        try { cylinder["area"] = Round(face.GetArea() * 1000000.0, 4); } catch { }
+                                        cylinders.Add(cylinder);
+                                    }
+                                    continue;
+                                }
+                                if (!surface.IsPlane()) continue;
+                                double[] pp = MathArray(surface.PlaneParams);
+                                if (pp == null || pp.Length < 6) continue;
+                                Dictionary<string, object> item = new Dictionary<string, object>();
+                                item["normal"] = new object[] { Round(pp[0], 6), Round(pp[1], 6), Round(pp[2], 6) };
+                                item["point"] = new object[] { Round(pp[3] * MmPerM, 4), Round(pp[4] * MmPerM, 4), Round(pp[5] * MmPerM, 4) };
+                                try { item["area"] = Round(face.GetArea() * 1000000.0, 4); } catch { }
+                                try
+                                {
+                                    double[] fb = ReadVector6(face.GetBox(), "face box");
+                                    item["box"] = new object[]
+                                    {
+                                        Round(fb[0] * MmPerM, 4), Round(fb[1] * MmPerM, 4), Round(fb[2] * MmPerM, 4),
+                                        Round(fb[3] * MmPerM, 4), Round(fb[4] * MmPerM, 4), Round(fb[5] * MmPerM, 4)
+                                    };
+                                }
+                                catch { }
+                                faces.Add(item);
+                            }
+                        }
+                    }
+                }
+                result["circularEdges"] = circles.ToArray();
+                result["cylindricalFaces"] = cylinders.ToArray();
+                result["planarFaces"] = faces.ToArray();
+                return result;
+            }
+            finally
+            {
+                if (opened)
+                {
+                    try { app.CloseDoc(doc.GetTitle()); } catch { }
+                }
+            }
+        }
+
+        private object PartFeatures(IModelDoc2 doc)
+        {
+            List<object> list = new List<object>();
+            IFeature first = doc.FirstFeature() as IFeature;
+            int count = 0;
+            while (first != null && count < 300)
+            {
+                Dictionary<string, object> item = new Dictionary<string, object>();
+                item["name"] = first.Name;
+                item["type"] = first.GetTypeName2();
+                list.Add(item);
+                first = first.GetNextFeature() as IFeature;
+                count++;
+            }
+            return list.ToArray();
+        }
+
+        private object PartFeatureNames(IModelDoc2 doc, string typeName)
+        {
+            List<object> list = new List<object>();
+            IFeature first = doc.FirstFeature() as IFeature;
+            while (first != null)
+            {
+                if (first.GetTypeName2() == typeName) list.Add(first.Name);
+                first = first.GetNextFeature() as IFeature;
+            }
+            return list.ToArray();
         }
 
         public object BeginBuild(Dictionary<string, object> p)
@@ -1481,6 +2215,7 @@ namespace DshSolidWorks
             catch (Exception ex) { Log("unit setting failed: " + ex.Message); }
             BuildState b = new BuildState();
             b.Id = buildId;
+            b.Kind = "part";
             b.Name = Str(p, "partName", "part");
             b.Doc = doc;
             b.Title = doc.GetTitle();
@@ -1614,6 +2349,22 @@ namespace DshSolidWorks
             if (!builds.TryGetValue(buildId, out b)) throw new BridgeError("NO_BUILD", "找不到建模批次。");
             Activate(b);
             try { b.Doc.ForceRebuild3(false); } catch { }
+            if (b.Kind == "assembly")
+            {
+                if (b.Components.Count == 0) throw new BridgeError("NO_COMPONENT", "装配结束，但装配体里没有组件。");
+                if (b.AppliedMates != b.Mates.Count) throw new BridgeError("MATE_PENDING", "还有配合没有完成，不能结束装配。");
+                Dictionary<string, object> assemblyResult = new Dictionary<string, object>();
+                assemblyResult["buildId"] = buildId;
+                assemblyResult["kind"] = "assembly";
+                assemblyResult["metrics"] = AssemblyMetrics(b);
+                assemblyResult["components"] = ComponentList(b);
+                assemblyResult["mates"] = MateList(b);
+                assemblyResult["features"] = FeatureList(b);
+                assemblyResult["lastCheckpoint"] = b.LastCheckpoint;
+                assemblyResult["open"] = true;
+                assemblyResult["title"] = b.Title;
+                return assemblyResult;
+            }
             int bodies = GetBodyCount(b);
             if (bodies == 0) throw new BridgeError("NO_BODY", "建模结束，但零件里没有实体。");
             Dictionary<string, object> result = new Dictionary<string, object>();
@@ -1653,10 +2404,16 @@ namespace DshSolidWorks
             }
             Dictionary<string, object> result = new Dictionary<string, object>();
             result["buildId"] = buildId;
+            result["kind"] = b.Kind;
             result["title"] = b.Title;
             result["path"] = b.Doc.GetPathName();
             result["metrics"] = Metrics(b);
             result["features"] = FeatureList(b);
+            if (b.Kind == "assembly")
+            {
+                result["components"] = ComponentList(b);
+                result["mates"] = MateList(b);
+            }
             result["tree"] = tree.ToArray();
             result["lastCheckpoint"] = b.LastCheckpoint;
             return result;
@@ -1803,7 +2560,7 @@ namespace DshSolidWorks
             List<object> errors = new List<object>();
             SaveDirect(b, partPath);
             try { b.CurrentPath = partPath; b.Title = b.Doc.GetTitle(); } catch { }
-            AddFile(files, "sldprt", partPath);
+            AddFile(files, b.Kind == "assembly" ? "sldasm" : "sldprt", partPath);
 
             if (!string.IsNullOrEmpty(stepPath))
             {
@@ -1848,6 +2605,7 @@ namespace DshSolidWorks
             }
             Dictionary<string, object> result = new Dictionary<string, object>();
             result["buildId"] = buildId;
+            result["kind"] = b.Kind;
             result["files"] = files.ToArray();
             result["errors"] = errors.ToArray();
             result["success"] = errors.Count == 0;
@@ -2014,9 +2772,12 @@ namespace DshSolidWorks
         {
             if (method == "status") return Status(p);
             if (method == "begin_build") return BeginBuild(p);
+            if (method == "begin_assembly") return BeginAssembly(p);
             if (method == "add_feature") return AddFeature(p);
+            if (method == "add_mate") return AddMate(p);
             if (method == "finish_build") return FinishBuild(p);
             if (method == "inspect") return Inspect(p);
+            if (method == "inspect_part") return InspectPart(p);
             if (method == "export") return Export(p);
             if (method == "close_build") return CloseBuild(p);
             if (method == "list_documents") return ListDocuments(p);

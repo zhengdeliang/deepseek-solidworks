@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "SolidWorks 建模",
-    "description": "把对话和图纸变成确认过的零件方案，在 SolidWorks 里自动建模、检查和导出。",
+    "title": "SolidWorks 建模与装配",
+    "description": "把对话和图纸变成确认过的零件或装配体方案，在 SolidWorks 里自动建模/装配、检查和导出。",
     "detail": "docs/DETAIL.md"
   }
 }

@@ -18,6 +18,7 @@ const DEFAULTS = {
   solidworksExecutable: null,
   partTemplate: null,
   drawingTemplate: null,
+  assemblyTemplate: null,
 };
 
 export const inject = ['tools', 'userQuestions', 'workingDirectory'];
@@ -76,8 +77,29 @@ const planIdArgs = {
   additionalProperties: false,
 };
 
+const partPathArgs = {
+  type: 'object',
+  properties: {
+    part_path: {
+      type: 'string',
+      description: '当前工作区里已有的 .SLDPRT 文件路径，例如 reference/实验/曲柄.SLDPRT。',
+    },
+  },
+  required: ['part_path'],
+  additionalProperties: false,
+};
+
 function clone(value) {
   return JSON.parse(JSON.stringify(value));
+}
+
+function componentFileStem(component) {
+  const label = String(component.label || component.id)
+    .replace(/[<>:"/\\|?*\u0000-\u001F]/g, '_')
+    .replace(/[. ]+$/g, '');
+  const stem = label || component.id;
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(stem)) return component.id;
+  return stem;
 }
 
 export function apply(ctx, config = {}) {
@@ -134,15 +156,16 @@ export function apply(ctx, config = {}) {
     return resolved;
   }
 
-  function outputPaths(cwd, name, formats) {
+  function outputPaths(cwd, name, formats, kind = 'part') {
     const targetDir = path.join(cwd, cfg.outputRoot, name);
     if (!inside(cwd, targetDir)) {
       throw new Error('输出目录必须位于当前会话工作区内。');
     }
     const wanted = new Set(formats || []);
+    const assembly = kind === 'assembly';
     return {
       targetDir,
-      native: path.join(targetDir, `${name}.SLDPRT`),
+      native: path.join(targetDir, `${name}.${assembly ? 'SLDASM' : 'SLDPRT'}`),
       step: wanted.has('step') ? path.join(targetDir, `${name}.step`) : null,
       stl: wanted.has('stl') ? path.join(targetDir, `${name}.stl`) : null,
       pdf: wanted.has('pdf') ? path.join(targetDir, `${name}.pdf`) : null,
@@ -177,7 +200,7 @@ export function apply(ctx, config = {}) {
   const planTool = {
     name: 'sw_plan',
     host: 'independent',
-    description: `准备在 SolidWorks 2021–2023 中新建零件时使用。先用文件工具把建模方案写成当前工作区里的 JSON 配方，再调用本工具校验并请用户确认；只有用户确认后才会返回 plan_id，后续 sw_build 只能执行这份已确认的配方。建模配方格式和坐标约定必须阅读 ${RECIPE_DOC}。零件名没有特殊要求时默认使用中文，例如「健身车脚踏曲柄」「底板_100x60」；每个特征必须带 label 作为 SolidWorks 特征树显示名，没有特殊要求时也用中文，例如「左端凸台」「中心通孔」，内部 id 用英文做引用。第二版支持用顶层 planes 定义自定义基准面（origin、u、v，法向 u×v），在面上做拉伸、切除、孔和旋转，可用来建斜支管和斜面上的法兰；仍然不做模型面拾取和装配。不要用英文别名或拼音替代显示名；用户明确指定名称时再按用户的。本工具不启动 SolidWorks、不创建文档。开始前可先用 sw_status 检查环境。`,
+    description: `准备在 SolidWorks 2021–2023 中新建零件或装配体时使用。先用文件工具把建模方案写成当前工作区里的 JSON 配方，再调用本工具校验并请用户确认；只有用户确认后才会返回 plan_id，后续 sw_build 只能执行这份已确认的配方。建模配方格式和坐标约定必须阅读 ${RECIPE_DOC}。单件配方的 type 缺省或为 part；第三版新增 type 为 assembly 的装配配方，只插入工作区内已有的 .SLDPRT，不新建或修改零件，并按 components/mates 做重合、同轴、距离等基础配合。装配配方可先用 sw_inspect_part 只读检查零件，得到参考平面、圆边和平面候选。零件和装配体名没有特殊要求时默认使用中文，例如「健身车脚踏曲柄」「健身车脚踏曲柄装配」；每个特征、组件和配合必须带 label 作为 SolidWorks 特征树显示名，没有特殊要求时也用中文，内部 id 用英文做引用。第二版的自定义基准面（planes 的 origin、u、v，法向 u×v）继续保留，仍不支持在已有模型面上画草图。不要用英文别名或拼音替代显示名；用户明确指定名称时再按用户的。本工具不启动 SolidWorks、不创建文档。开始前可先用 sw_status 检查环境。`,
     parameters: planArgs,
     output: { schema: outputSchema, render: renderValue },
     isConcurrencySafe: () => false,
@@ -203,7 +226,22 @@ export function apply(ctx, config = {}) {
         throw new Error(`配方处理失败：${error.message}`);
       }
       const { recipe, normalized, summary, recipeHash } = parsed;
-      const paths = outputPaths(cwd, recipe.name, normalized.outputs.formats);
+      const componentPaths = new Map();
+      if (normalized.kind === 'assembly') {
+        for (const component of normalized.components) {
+          const componentPath = resolveInside(cwd, component.file, `组件「${component.label}」的 file`);
+          let stat;
+          try {
+            stat = fs.statSync(componentPath);
+          } catch {
+            throw new Error(`组件「${component.label}」的零件文件不存在：${component.file}`);
+          }
+          if (!stat.isFile()) throw new Error(`组件「${component.label}」的 file 不是文件：${component.file}`);
+          if (!/\.sldprt$/i.test(componentPath)) throw new Error(`组件「${component.label}」必须是 .SLDPRT 文件：${component.file}`);
+          componentPaths.set(component.id, componentPath);
+        }
+      }
+      const paths = outputPaths(cwd, recipe.name, normalized.outputs.formats, normalized.kind);
       const existing = existingOutputs(paths);
       if (existing.length > 0 && !normalized.outputs.overwrite) {
         const names = existing.map(([key, value]) => `${key}: ${path.relative(cwd, value)}`).join('\n');
@@ -211,11 +249,18 @@ export function apply(ctx, config = {}) {
       }
       const question = {
         id: 'sw_plan_approval',
-        header: '确认建模',
-        question: `在 SolidWorks 里新建「${recipe.name}」并按这份方案建模吗？`,
+        header: normalized.kind === 'assembly' ? '确认装配' : '确认建模',
+        question: normalized.kind === 'assembly'
+          ? `在 SolidWorks 里新建「${recipe.name}」并按这份方案装配吗？`
+          : `在 SolidWorks 里新建「${recipe.name}」并按这份方案建模吗？`,
         detail: summary,
         options: [
-          { label: '批准执行', description: '只新建这个零件并执行下面这份方案。' },
+          {
+            label: '批准执行',
+            description: normalized.kind === 'assembly'
+              ? '只新建这个装配体并执行下面这份装配方案。'
+              : '只新建这个零件并执行下面这份方案。',
+          },
           { label: '不批准', description: '不创建或修改任何 SolidWorks 文档。' },
         ],
         intent: {
@@ -261,6 +306,8 @@ export function apply(ctx, config = {}) {
         summary,
         recipeHash,
         paths,
+        kind: normalized.kind,
+        componentPaths,
         status: 'approved',
         createdAt: now,
         approvedAt: now,
@@ -281,6 +328,7 @@ export function apply(ctx, config = {}) {
         approved: true,
         plan_id: planId,
         part_name: recipe.name,
+        kind: normalized.kind,
         recipe_hash: recipeHash,
         recipe_path: path.relative(cwd, recipePath),
         target_dir: path.relative(cwd, paths.targetDir),
@@ -294,7 +342,7 @@ export function apply(ctx, config = {}) {
   const buildTool = {
     name: 'sw_build',
     host: 'independent',
-    description: '执行 sw_plan 已获用户批准的那份方案：新建一个 SolidWorks 零件，逐个添加特征，建完后自动检查实体数、包围盒和体积。只执行方案里原样的特征，不会修改已有文档。一个时刻只允许一个建模任务。检查不通过时不会允许导出。',
+    description: '执行 sw_plan 已获用户批准的那份方案：单件配方新建一个 SolidWorks 零件并逐个添加特征；装配配方新建一个装配体，插入已确认的已有零件，按顺序添加基础配合，然后检查组件数、配合数和包围盒。只执行方案里原样的内容，不会修改已有零件。一个时刻只允许一个建模任务。检查不通过时不会允许导出。',
     parameters: planIdArgs,
     output: { schema: outputSchema, render: renderValue },
     isConcurrencySafe: () => false,
@@ -317,31 +365,73 @@ export function apply(ctx, config = {}) {
       fs.mkdirSync(plan.paths.targetDir, { recursive: true });
       const helper = getBridge();
       try {
-        const start = await helper.request('begin_build', {
-          buildId,
-          partName: plan.recipe.name,
-          planes: plan.normalized.planes,
-          partTemplate: cfg.partTemplate,
-          checkpointDir,
-          stagingDir,
-          solidworksExecutable: cfg.solidworksExecutable,
-        }, { timeoutMs: 360000 });
-        plan.build = { id: buildId, title: start.title, buildDir };
-        for (let index = 0; index < plan.normalized.features.length; index += 1) {
-          if (exec.signal?.aborted) throw new Error('建模已被取消。');
-          const feature = plan.normalized.features[index];
-          try {
-            await helper.request('add_feature', {
-              buildId,
-              feature,
-              index,
-            }, { timeoutMs: 240000 });
-          } catch (error) {
-            if (error instanceof SolidWorksBridgeError) {
-              error.message = `第 ${index + 1} 步（${feature.label || feature.id}）失败：${error.message}`;
-              error.planId = plan.id;
+        const kind = plan.normalized.kind;
+        let start;
+        if (kind === 'assembly') {
+          const componentDir = path.join(plan.paths.targetDir, 'components');
+          fs.mkdirSync(componentDir, { recursive: true });
+          const components = plan.normalized.components.map((component) => {
+            const source = plan.componentPaths.get(component.id);
+            const destination = path.join(componentDir, `${componentFileStem(component)}.SLDPRT`);
+            if (path.resolve(source) !== path.resolve(destination)) {
+              fs.copyFileSync(source, destination);
             }
-            throw error;
+            return { ...component, file: destination };
+          });
+          start = await helper.request('begin_assembly', {
+            buildId,
+            assemblyName: plan.recipe.name,
+            components,
+            mates: plan.normalized.mates,
+            assemblyTemplate: cfg.assemblyTemplate,
+            checkpointDir,
+            stagingDir,
+            solidworksExecutable: cfg.solidworksExecutable,
+          }, { timeoutMs: 360000 });
+          plan.build = { id: buildId, title: start.title, buildDir, kind };
+          for (let index = 0; index < plan.normalized.mates.length; index += 1) {
+            if (exec.signal?.aborted) throw new Error('装配已被取消。');
+            const mate = plan.normalized.mates[index];
+            try {
+              await helper.request('add_mate', {
+                buildId,
+                index,
+              }, { timeoutMs: 240000 });
+            } catch (error) {
+              if (error instanceof SolidWorksBridgeError) {
+                error.message = `第 ${index + 1} 条配合（${mate.label || mate.id}）失败：${error.message}`;
+                error.planId = plan.id;
+              }
+              throw error;
+            }
+          }
+        } else {
+          start = await helper.request('begin_build', {
+            buildId,
+            partName: plan.recipe.name,
+            planes: plan.normalized.planes,
+            partTemplate: cfg.partTemplate,
+            checkpointDir,
+            stagingDir,
+            solidworksExecutable: cfg.solidworksExecutable,
+          }, { timeoutMs: 360000 });
+          plan.build = { id: buildId, title: start.title, buildDir, kind };
+          for (let index = 0; index < plan.normalized.features.length; index += 1) {
+            if (exec.signal?.aborted) throw new Error('建模已被取消。');
+            const feature = plan.normalized.features[index];
+            try {
+              await helper.request('add_feature', {
+                buildId,
+                feature,
+                index,
+              }, { timeoutMs: 240000 });
+            } catch (error) {
+              if (error instanceof SolidWorksBridgeError) {
+                error.message = `第 ${index + 1} 步（${feature.label || feature.id}）失败：${error.message}`;
+                error.planId = plan.id;
+              }
+              throw error;
+            }
           }
         }
         const finish = await helper.request('finish_build', { buildId }, { timeoutMs: 120000 });
@@ -353,15 +443,23 @@ export function apply(ctx, config = {}) {
         plan.lastCheckpoint = finish.lastCheckpoint || null;
         plan.builtAt = new Date().toISOString();
         plan.build.title = finish.title || plan.build.title;
-        plan.featureSummary = finish.features;
+        if (kind === 'assembly') {
+          plan.componentSummary = finish.components;
+          plan.mateSummary = finish.mates;
+        } else {
+          plan.featureSummary = finish.features;
+        }
         if (!checksPassed) {
           plan.status = 'check_failed';
           return {
             ok: false,
             plan_id: plan.id,
             part_name: plan.recipe.name,
+            kind,
             status: 'check_failed',
-            message: '零件建出来了，但没有通过方案里的检查。没有保存最终文件。',
+            message: kind === 'assembly'
+              ? '装配体建出来了，但没有通过方案里的检查。没有保存最终文件。'
+              : '零件建出来了，但没有通过方案里的检查。没有保存最终文件。',
             metrics: finish.metrics,
             checks,
             last_checkpoint: plan.lastCheckpoint,
@@ -373,8 +471,11 @@ export function apply(ctx, config = {}) {
           ok: true,
           plan_id: plan.id,
           part_name: plan.recipe.name,
+          kind,
           status: 'built',
-          message: '零件建模完成并通过检查。可以调用 sw_export 保存和导出。',
+          message: kind === 'assembly'
+            ? '装配体建模完成并通过检查。可以调用 sw_export 保存和导出。'
+            : '零件建模完成并通过检查。可以调用 sw_export 保存和导出。',
           metrics: finish.metrics,
           checks,
           last_checkpoint: plan.lastCheckpoint,
@@ -397,7 +498,7 @@ export function apply(ctx, config = {}) {
   const inspectTool = {
     name: 'sw_inspect',
     host: 'independent',
-    description: '只读查看 sw_build 建出的 SolidWorks 零件：特征树、特征错误、单位、包围盒、体积、实体数量和草图约束状态。不会保存或导出文件。',
+    description: '只读查看 sw_build 建出的 SolidWorks 零件或装配体：零件返回特征树、特征错误、单位、包围盒、体积、实体数量和草图约束状态；装配体返回组件、配合、配合错误、包围盒和特征树。不会保存或导出文件。',
     parameters: planIdArgs,
     output: { schema: outputSchema, render: renderValue },
     isConcurrencySafe: () => false,
@@ -417,10 +518,51 @@ export function apply(ctx, config = {}) {
     },
   };
 
+  const inspectPartTool = {
+    name: 'sw_inspect_part',
+    host: 'independent',
+    description: '只读检查当前工作区里已有的 .SLDPRT 零件，返回特征树、参考平面、圆边（直径/中心/轴）和平面面（法向/点/面积）候选，用来编写装配体配方的配合引用。会复制到 .sw-harness 的临时文件再打开，关闭后不修改原零件；不会保存或导出原零件。',
+    parameters: partPathArgs,
+    output: { schema: outputSchema, render: renderValue },
+    isConcurrencySafe: () => false,
+    timeoutMs: 180000,
+    async execute(args, exec) {
+      requireTool(exec, 'sw_inspect_part');
+      if (!args || typeof args.part_path !== 'string') throw new Error('part_path 必须是字符串。');
+      if (buildLock) throw new Error('有建模任务正在进行；等它结束后再探测零件。');
+      const cwd = await cwdOf(exec);
+      const partPath = resolveInside(cwd, args.part_path, 'part_path');
+      let stat;
+      try {
+        stat = fs.statSync(partPath);
+      } catch {
+        throw new Error(`找不到零件文件：${args.part_path}`);
+      }
+      if (!stat.isFile()) throw new Error(`part_path 不是文件：${args.part_path}`);
+      if (!/\.sldprt$/i.test(partPath)) throw new Error(`part_path 必须是 .SLDPRT 零件：${args.part_path}`);
+      const inspectDir = path.join(cwd, '.sw-harness', 'inspect');
+      fs.mkdirSync(inspectDir, { recursive: true });
+      const tempPath = path.join(inspectDir, `${randomId('part')}_${path.basename(partPath)}`);
+      fs.copyFileSync(partPath, tempPath);
+      try {
+        const result = await getBridge().request('inspect_part', {
+          partPath: tempPath,
+          solidworksExecutable: cfg.solidworksExecutable,
+        }, { timeoutMs: 120000 });
+        result.path = partPath;
+        result.source_path = partPath;
+        result.inspected_copy = tempPath;
+        return result;
+      } finally {
+        try { fs.rmSync(tempPath, { force: true }); } catch { /* ignored build area */ }
+      }
+    },
+  };
+
   const exportTool = {
     name: 'sw_export',
     host: 'independent',
-    description: '按 sw_plan 批准且检查通过的输出设置，保存 .SLDPRT、STEP、STL、PDF 预览和 PNG 截图。目标文件已存在且方案不允许覆盖时会被拒绝。成功后会在对话里显示模型截图。',
+    description: '按 sw_plan 批准且检查通过的输出设置，保存 .SLDPRT 或 .SLDASM、STEP、STL、PDF 预览和 PNG 截图；v3 装配体只导出 .SLDASM、STEP 和 PNG。目标文件已存在且方案不允许覆盖时会被拒绝。成功后会在对话里显示模型截图。',
     parameters: planIdArgs,
     output: { schema: outputSchema, render: renderValue },
     isConcurrencySafe: () => false,
@@ -486,6 +628,7 @@ export function apply(ctx, config = {}) {
           ok: errors.length === 0,
           plan_id: plan.id,
           part_name: plan.recipe.name,
+          kind: plan.kind,
           status: plan.status,
           message: errors.length === 0
             ? '文件已保存并导出。'
@@ -503,7 +646,7 @@ export function apply(ctx, config = {}) {
   const statusTool = {
     name: 'sw_status',
     host: 'independent',
-    description: '只读检查本机是否装了 SolidWorks 2021–2023、它当前是否在运行、能否找到零件和工程图模板，以及辅助进程是否可用。不会启动 SolidWorks，也不会修改任何文件。准备建模前可以先调用它。',
+    description: '只读检查本机是否装了 SolidWorks 2021–2023、它当前是否在运行、能否找到零件/装配体/工程图模板，以及辅助进程是否可用。不会启动 SolidWorks，也不会修改任何文件。准备建模或装配前可以先调用它。',
     parameters: noArgs,
     output: { schema: outputSchema, render: renderValue },
     isConcurrencySafe: () => true,
@@ -513,6 +656,7 @@ export function apply(ctx, config = {}) {
         solidworksExecutable: cfg.solidworksExecutable,
         partTemplate: cfg.partTemplate,
         drawingTemplate: cfg.drawingTemplate,
+        assemblyTemplate: cfg.assemblyTemplate,
       }, { timeoutMs: 60000 });
       return {
         ...result,
@@ -526,7 +670,7 @@ export function apply(ctx, config = {}) {
     },
   };
 
-  const tools = [statusTool, planTool, buildTool, inspectTool, exportTool];
+  const tools = [statusTool, planTool, buildTool, inspectTool, inspectPartTool, exportTool];
   for (const tool of tools) {
     ctx.effect(() => ctx.tools.register(tool));
   }

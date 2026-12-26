@@ -20,6 +20,54 @@ function plateObject() {
   return JSON.parse(plateText());
 }
 
+function assemblyObject() {
+  return {
+    schema: 1,
+    type: 'assembly',
+    name: '测试装配',
+    units: 'mm',
+    summary: '把已有零件装起来',
+    assumptions: ['测试'],
+    components: [
+      { id: 'crank', label: '曲柄体', file: 'reference/实验/曲柄.SLDPRT', fixed: true },
+      { id: 'sleeve', label: '滚珠套管', file: 'reference/实验/滚筒.SLDPRT' },
+      { id: 'pedal', label: '脚踏轴', file: 'reference/实验/脚踏.SLDPRT' },
+    ],
+    mates: [
+      {
+        id: 'pedal_bore',
+        label: '脚踏轴入曲柄孔',
+        type: 'concentric',
+        refs: [
+          { component: 'pedal', cylindricalFace: { diameter: 14, center: [0, 0, 0], area: 879.6459 } },
+          { component: 'crank', cylindricalFace: { diameter: 14, center: [140, 0, 20], area: 879.6459 } },
+        ],
+      },
+      {
+        id: 'pedal_seat',
+        label: '脚踏轴台肩坐落',
+        type: 'coincident',
+        align: 'antialigned',
+        refs: [
+          { component: 'pedal', face: { normal: [0, -1, 0], point: [7, 20, 0], area: 160.2212 } },
+          { component: 'crank', face: { normal: [0, 0, 1], point: [140, 0, 20], area: 552.9203 } },
+        ],
+      },
+    ],
+    checks: { componentCount: 3, mateCount: 2 },
+    outputs: { formats: ['step'], overwrite: false },
+  };
+}
+
+function assemblyRejects(mutator, fragment) {
+  const recipe = assemblyObject();
+  mutator(recipe);
+  assert.throws(
+    () => parseRecipeText(JSON.stringify(recipe)),
+    (error) => error instanceof RecipeError && error.message.includes(fragment),
+  );
+}
+
 function rejectsWith(mutator, fragment) {
   const recipe = plateObject();
   mutator(recipe);
@@ -212,4 +260,39 @@ test('evaluateChecks reports exact passes and failures', () => {
   assert.equal(results.find((item) => item.name === 'bodyCount').pass, false);
   assert.equal(results.find((item) => item.name === 'bbox').pass, false);
   assert.equal(results.find((item) => item.name === 'volume').pass, false);
+});
+
+test('assembly recipe parses with components, mates and assembly checks', () => {
+  const parsed = parseRecipeText(JSON.stringify(assemblyObject()));
+  assert.equal(parsed.recipe.kind, 'assembly');
+  assert.equal(parsed.normalized.kind, 'assembly');
+  assert.equal(parsed.normalized.components.length, 3);
+  assert.equal(parsed.normalized.mates.length, 2);
+  assert.equal(parsed.normalized.mates[0].refs[0].cylindricalFace.diameter, 14);
+  assert.equal(parsed.normalized.outputs.formats[0], 'step');
+  assert.match(parsed.summary, /装配组件/);
+  assert.match(parsed.summary, /圆柱面/);
+  assert.match(parsed.summary, /SLDASM/);
+  const checked = evaluateChecks(parsed.normalized, { componentCount: 3, mateCount: 2 });
+  assert.equal(checked.every((item) => item.pass), true);
+  const failed = evaluateChecks(parsed.normalized, { componentCount: 2, mateCount: 1 });
+  assert.equal(failed.every((item) => !item.pass), true);
+});
+
+test('assembly recipe rejects mixed fields, bad components and bad mates', () => {
+  assemblyRejects((r) => { r.type = 'weldment'; }, 'type');
+  assemblyRejects((r) => { r.features = []; }, '不支持 features');
+  assemblyRejects((r) => { r.components[0].label = ''; }, 'label');
+  assemblyRejects((r) => { r.components[0].file = 'reference/实验/plate.step'; }, 'SLDPRT');
+  assemblyRejects((r) => { r.components[0].file = 'C:\\parts\\crank.SLDPRT'; }, '工作区内');
+  assemblyRejects((r) => { r.components[0].file = '../crank.SLDPRT'; }, '工作区内');
+  assemblyRejects((r) => { r.components[1].label = '曲柄体'; }, '重复');
+  assemblyRejects((r) => { r.components[0].id = 'bad id'; }, 'id');
+  assemblyRejects((r) => { r.mates[0].refs[0] = { component: 'pedal', face: { normal: [0, 1, 0], point: [0, 0, 0] } }; }, 'concentric');
+  assemblyRejects((r) => { r.mates[0].refs[0].component = 'missing'; }, '组件 id');
+  assemblyRejects((r) => { r.mates[0].type = 'distance'; delete r.mates[0].distance; }, 'distance');
+  assemblyRejects((r) => { r.mates[0].label = '曲柄体'; }, '重复');
+  assemblyRejects((r) => { r.mates[0].refs = [r.mates[0].refs[0]]; }, '两个');
+  assemblyRejects((r) => { r.checks = { bodyCount: 1 }; }, '不支持的字段');
+  assemblyRejects((r) => { r.outputs.formats = ['step', 'pdf']; }, '暂时只支持 step');
 });

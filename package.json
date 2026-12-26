@@ -1,8 +1,8 @@
 {
   "name": "deepseek-solidworks",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
-  "description": "DeepSeek Harness plugin and examples for building SolidWorks parts from a reviewed recipe.",
+  "description": "DeepSeek Harness plugin and examples for building SolidWorks parts and assemblies from a reviewed recipe.",
   "engines": {
     "node": ">=18"
   },

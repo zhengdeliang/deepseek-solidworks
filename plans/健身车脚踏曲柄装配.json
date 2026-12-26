@@ -1,0 +1,144 @@
+{
+  "schema": 1,
+  "type": "assembly",
+  "name": "健身车脚踏曲柄装配",
+  "units": "mm",
+  "summary": "把已有的曲柄、滚珠套管和脚踏轴按装配图 I-3/I-4 装成装配体，做同轴和重合配合。",
+  "assumptions": [
+    "三个零件文件由用户提供，只装配、不重建；零件本身不修改。",
+    "装配关系按装配图 I-3（分解）和 I-4（装配示意）以及零件现有几何确定：滚珠套管在脚踏轴上，脚踏轴经曲柄右端孔定位。",
+    "脚踏轴下段 Ø14 进入曲柄右端 Ø14 孔，脚踏轴台肩坐在曲柄右端顶面；套管内孔 Ø12 套在脚踏轴上段，套管底面坐在脚踏轴台肩上。",
+    "其余未标出的间隙、公差和旋转自由度按零件几何和 SolidWorks 配合求解；控制臂左端不装零件。"
+  ],
+  "components": [
+    {
+      "id": "crank",
+      "label": "曲柄体",
+      "file": "reference/实验/曲柄.SLDPRT",
+      "fixed": true
+    },
+    {
+      "id": "sleeve",
+      "label": "滚珠套管",
+      "file": "reference/实验/滚筒.SLDPRT"
+    },
+    {
+      "id": "pedal",
+      "label": "脚踏轴",
+      "file": "reference/实验/脚踏.SLDPRT"
+    }
+  ],
+  "mates": [
+    {
+      "id": "pedal_bore",
+      "label": "脚踏轴入曲柄孔",
+      "type": "concentric",
+      "refs": [
+        {
+          "component": "pedal",
+          "cylindricalFace": {
+            "diameter": 14,
+            "center": [0, 0, 0],
+            "axis": [0, -1, 0],
+            "area": 879.6459
+          }
+        },
+        {
+          "component": "crank",
+          "cylindricalFace": {
+            "diameter": 14,
+            "center": [140, 0, 20],
+            "axis": [0, 0, -1],
+            "area": 879.6459
+          }
+        }
+      ]
+    },
+    {
+      "id": "pedal_seat",
+      "label": "脚踏轴台肩坐落",
+      "type": "coincident",
+      "align": "antialigned",
+      "refs": [
+        {
+          "component": "pedal",
+          "face": {
+            "normal": [0, -1, 0],
+            "point": [7, 20, 0],
+            "area": 160.2212
+          }
+        },
+        {
+          "component": "crank",
+          "face": {
+            "normal": [0, 0, 1],
+            "point": [140, 0, 20],
+            "area": 552.9203
+          }
+        }
+      ]
+    },
+    {
+      "id": "sleeve_shaft",
+      "label": "套管内孔套轴",
+      "type": "concentric",
+      "refs": [
+        {
+          "component": "sleeve",
+          "cylindricalFace": {
+            "diameter": 12,
+            "center": [0, 0, 0],
+            "axis": [0, -1, 0],
+            "area": 2261.9467
+          }
+        },
+        {
+          "component": "pedal",
+          "cylindricalFace": {
+            "diameter": 12,
+            "center": [0, 0, 0],
+            "axis": [0, -1, 0],
+            "area": 2261.9467
+          }
+        }
+      ]
+    },
+    {
+      "id": "sleeve_seat",
+      "label": "套管坐落",
+      "type": "coincident",
+      "align": "antialigned",
+      "refs": [
+        {
+          "component": "sleeve",
+          "face": {
+            "normal": [0, -1, 0],
+            "point": [6, 0, 0],
+            "area": 904.7787
+          }
+        },
+        {
+          "component": "pedal",
+          "face": {
+            "normal": [0, 1, 0],
+            "point": [10, 24, 0],
+            "area": 201.0619
+          }
+        }
+      ]
+    }
+  ],
+  "checks": {
+    "componentCount": 3,
+    "mateCount": 4,
+    "bbox": {
+      "min": [-88, -21, -12],
+      "max": [91, 21, 72]
+    },
+    "bboxTolerance": 0.1
+  },
+  "outputs": {
+    "formats": ["step"],
+    "overwrite": false
+  }
+}

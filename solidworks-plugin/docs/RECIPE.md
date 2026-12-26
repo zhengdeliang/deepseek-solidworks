@@ -4,13 +4,14 @@
 
 写配方前先确定所有尺寸。缺失或不确定的尺寸先问用户；只能估算时，把估算值写进 `assumptions`，并在最后仍由用户在方案确认卡里看到它。不要把估算值当成测量值。
 
-示例：插件目录下的 `examples/plate.json`。
+示例：插件目录下的 `examples/plate.json`；第三版装配体示例见仓库根目录的 `plans/健身车脚踏曲柄装配.json`。
 
 ## 顶层字段
 
 ```json
 {
   "schema": 1,
+  "type": "part",
   "name": "底板_100x60",
   "units": "mm",
   "summary": "给人看的一句话",
@@ -24,6 +25,7 @@
 ```
 
 - `schema` 必须是 `1`。
+- `type` 可选，缺省或 `"part"` 表示单件配方，`"assembly"` 表示第三版装配体配方。两种配方不能混用 `features`/`planes` 和 `components`/`mates`。
 - `name` 是零件名、SolidWorks 文档名和输出文件夹/文件名，最长 60 个字符。**没有特殊命名要求时默认用中文名**，例如 `底板_100x60`、`健身车脚踏曲柄`，不要用英文别名、英文缩写或拼音代替；用户明确指定了名字才按用户的。可以使用中文、字母、数字、空格和常见标点（包括全角括号 `（）`）；不能包含 Windows 文件名禁用字符 `< > : " / \ | ? *` 或控制字符，不能以点开头或结尾，也不能使用 `CON`、`NUL`、`COM1` 这类 Windows 保留设备名。
 - `units` 目前只能是 `"mm"`。角度一律用度。
 - `summary` 必填，写给用户看，确认卡会显示它。
@@ -33,6 +35,64 @@
 - `features` 是建模步骤，至少一步，最大 50 步。
 - `checks` 必须至少给 `bodyCount`、`bbox`、`volume` 中的一项。
 - `outputs` 控制导出格式和是否允许覆盖已有文件。
+
+## 装配体配方（第三版）
+
+`type: "assembly"` 的配方只装配工作区里已有的 `.SLDPRT`，不新建、不修改零件。顶层用 `components` 和 `mates`，不用 `features`、`planes`：
+
+```json
+{
+  "schema": 1,
+  "type": "assembly",
+  "name": "健身车脚踏曲柄装配",
+  "units": "mm",
+  "summary": "把已有的曲柄、滚珠套管和脚踏轴装起来",
+  "assumptions": ["配合按装配图 I-3/I-4 推定"],
+  "components": [
+    {"id": "crank", "label": "曲柄体", "file": "reference/实验/曲柄.SLDPRT", "fixed": true},
+    {"id": "sleeve", "label": "滚珠套管", "file": "reference/实验/滚筒.SLDPRT"},
+    {"id": "pedal", "label": "脚踏轴", "file": "reference/实验/脚踏.SLDPRT"}
+  ],
+  "mates": [
+    {
+      "id": "pedal_bore",
+      "label": "脚踏轴入曲柄孔",
+      "type": "concentric",
+      "refs": [
+        {"component": "pedal", "cylindricalFace": {"diameter": 14, "center": [0, 0, 0], "area": 879.6459}},
+        {"component": "crank", "cylindricalFace": {"diameter": 14, "center": [140, 0, 20], "area": 879.6459}}
+      ]
+    },
+    {
+      "id": "pedal_seat",
+      "label": "脚踏轴台肩坐落",
+      "type": "coincident",
+      "align": "antialigned",
+      "refs": [
+        {"component": "pedal", "face": {"normal": [0, -1, 0], "point": [7, 20, 0], "area": 160.2212}},
+        {"component": "crank", "face": {"normal": [0, 0, 1], "point": [140, 0, 20], "area": 552.9203}}
+      ]
+    }
+  ],
+  "checks": {"componentCount": 3, "mateCount": 2},
+  "outputs": {"formats": ["step"], "overwrite": false}
+}
+```
+
+- `components` 至少一个。`id` 是组件内部引用；`label` 是中文显示名，必须唯一；`file` 是工作区内的相对路径，扩展名必须是 `.SLDPRT`，不能写绝对路径或 `..`；`fixed` 可选，默认 false；`position` 可选，是组件在装配里的初始位置（mm）。`sw_plan` 会检查组件文件存在，`sw_build` 会把组件复制到输出目录的 `components/` 下再插入，避免改动原始零件文件。
+- `mates` 是零条或多条配合，按数组顺序加入。支持：
+  - `coincident`：两个 `plane` 或 `face` 引用，加可选 `align`（`aligned` 或 `antialigned`）和 `flip`。
+  - `concentric`：两个 `circularEdge` 或两个 `cylindricalFace` 引用，加可选 `align` 和 `flip`。同轴让轴线对齐；要控制轴向位置时再配一个 `coincident` 或 `distance`。
+  - `distance`：两个 `plane` 或 `face` 引用，加正的 `distance`（mm）；可选 `align` 和 `flip`。
+- 配合引用必须带 `component`，并从下面四种引用里选一个：
+  - `{"plane": "前视基准面"}`：零件里的参考平面名，和 `sw_inspect_part` 返回的 `referencePlanes` 对应。
+  - `{"face": {"normal": [x, y, z], "point": [x, y, z], "area": 可选}}`：平面面；`normal` 用法向、`point` 用平面上一点（mm）、`area` 用 mm²，可选 `tolerance`/`areaTolerance`，默认 0.1。`normal` 必须是零件坐标系里的方向。
+  - `{"circularEdge": {"diameter": 14, "center": [x, y, z], "axis": [x, y, z]}}`：圆边；按直径、中心/轴筛选，避免同直径多条边时歧义。
+  - `{"cylindricalFace": {"diameter": 14, "center": [x, y, z], "axis": [x, y, z], "area": 879.6459}}`：圆柱面；按直径、轴心参考点/轴线、可选面积筛选。
+- 引用必须唯一匹配；匹配不到或匹配到多个都会停止，不猜。几何坐标都是**零件局部坐标系**，不要写装配后的世界坐标。先用 `sw_inspect_part` 只读探测零件，取 `referencePlanes`、`planarFaces`、`circularEdges`、`cylindricalFaces` 里的值。该工具把文件复制到 `.sw-harness` 临时区再打开，不会修改原零件。
+- 装配检查用 `componentCount`（顶层组件数）、`mateCount`（已加配合数）和 `bbox`（所有组件合并的全局包围盒）；`bodyCount` 和 `volume` 是单件专用，装配配方里会报错。至少给一项检查。
+- 装配配方的 `outputs.formats` 目前只允许 `step`；原生 `.SLDASM` 和 PNG 总是生成。装配体 PDF 预览和 STL 暂时不做。
+- 装配体只做顶层组件，不做子装配、柔性组件、BOM、爆炸视图、干涉检查、运动/接触或正式工程图。组件必须已存在；不根据装配图新建零件。
 
 ## 坐标和方向约定
 
@@ -235,6 +295,7 @@
 - `bodyCount` 是实体数量。
 - `bbox` 是所有实体合并后的全局包围盒（只算实体，不算基准面、构造草图和轴），min/max 各三个数，单位 mm；`bboxTolerance` 是每个端点的绝对容差，默认 0.1 mm。
 - `volume` 是总体积，单位 mm³；`volumeTolerance` 是相对容差，默认 0.01（1%）。
+- 装配体配方改用 `componentCount`、`mateCount` 和 `bbox`；不能写 `bodyCount`/`volume`。装配的 `bbox` 是所有组件合并后的包围盒。
 - 建完后任何一项不通过，`sw_build` 会返回 `check_failed`，不会允许导出。
 - 不写检查项等于没有验收；至少写一项。
 
@@ -252,14 +313,16 @@
 ```
 
 - `formats` 可包含 `step`、`stl`、`pdf`。`.SLDPRT` 和 `.png` 截图总是生成。
+- 装配体配方的 `formats` 只能包含 `step`；`.SLDASM` 和 `.png` 总是生成，装配体 STL/PDF 暂时不做。
 - 文件写到 `<工作区>/<outputRoot>/<name>/`，缺省 `outputRoot` 是 `models`。
 - 默认不覆盖已有文件。确实要覆盖时，把 `overwrite` 设为 `true`，用户会在确认卡里看到这个提示。
 - PDF 是临时工程图生成的第一角三视图预览，没有尺寸标注、公差或标题栏填写；不是正式工程图。
 
-## 第二版仍不支持
+## 第三版仍不支持
 
-装配体、工程图标注、修改已有文档、异型孔向导、抽壳、倒角、放样、扫描、曲面、钣金、焊件、仿真、CAM、任意方向轴旋转，以及在已有模型实体面上画草图。第二版新增的是**自定义绝对基准面**，不是“点一个模型面就在上面画草图”。
+- 单件：工程图标注、修改已有文档、异型孔向导、抽壳、倒角、放样、扫描、曲面、钣金、焊件、仿真、CAM、任意方向轴旋转，以及在已有模型实体面上画草图。第二版新增的是**自定义绝对基准面**，不是“点一个模型面就在上面画草图”。
+- 装配体：只做顶层已有 `.SLDPRT` 的插入，加 `coincident`/`concentric`/`distance` 基础配合；不做子装配、柔性组件、BOM、爆炸视图、干涉检查、运动/接触、正式工程图，也不根据装配图新建零件。
 
 ## 建模后检查
 
-`sw_build` 返回后，用 `sw_inspect` 查看特征树、错误和草图约束状态；需要时可以截图给用户看。检查通过后用 `sw_export` 写最终文件，并让模型截图出现在对话里。失败时看错误里的步骤和 `last_checkpoint`，修方案要重新生成并让用户确认。
+`sw_build` 返回后，用 `sw_inspect` 查看特征树、错误和草图约束状态；装配体则看组件、配合和包围盒。需要时可以截图给用户看。检查通过后用 `sw_export` 写最终文件，并让模型截图出现在对话里。失败时看错误里的步骤和 `last_checkpoint`，修方案要重新生成并让用户确认。装配体的组件错误会写成“第 N 条配合（显示名）失败”，方便定位。

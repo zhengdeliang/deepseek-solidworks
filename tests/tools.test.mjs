@@ -49,15 +49,54 @@ function makePlugin(approve = true, prompt = null) {
   return { cwd, tools, ctx, effectCount };
 }
 
+function writeAssemblyFixture(cwd, overrides = {}) {
+  const partsDir = path.join(cwd, 'reference', '实验');
+  fs.mkdirSync(partsDir, { recursive: true });
+  for (const name of ['曲柄.SLDPRT', '滚筒.SLDPRT', '脚踏.SLDPRT']) {
+    fs.writeFileSync(path.join(partsDir, name), 'fixture');
+  }
+  const recipe = {
+    schema: 1,
+    type: 'assembly',
+    name: '测试装配',
+    units: 'mm',
+    summary: '装配测试',
+    components: [
+      { id: 'crank', label: '曲柄体', file: 'reference/实验/曲柄.SLDPRT', fixed: true },
+      { id: 'sleeve', label: '滚珠套管', file: 'reference/实验/滚筒.SLDPRT' },
+      { id: 'pedal', label: '脚踏轴', file: 'reference/实验/脚踏.SLDPRT' },
+    ],
+    mates: [
+      {
+        id: 'pedal_bore',
+        label: '脚踏轴入曲柄孔',
+        type: 'concentric',
+        refs: [
+          { component: 'pedal', cylindricalFace: { diameter: 14, center: [0, 0, 0], area: 879.6459 } },
+          { component: 'crank', cylindricalFace: { diameter: 14, center: [140, 0, 20], area: 879.6459 } },
+        ],
+      },
+    ],
+    checks: { componentCount: 3, mateCount: 1 },
+    outputs: { formats: ['step'], overwrite: false },
+    ...overrides,
+  };
+  fs.writeFileSync(path.join(cwd, 'plans', 'assembly.json'), JSON.stringify(recipe, null, 2));
+  return 'plans/assembly.json';
+}
+
 const exec = {
   agent: { id: 'root-agent' },
   signal: new AbortController().signal,
 };
 
-test('registers the five tools and their descriptions', () => {
+test('registers the six tools and their descriptions', () => {
   const { tools, effectCount } = makePlugin();
-  assert.deepEqual([...tools.keys()], ['sw_status', 'sw_plan', 'sw_build', 'sw_inspect', 'sw_export']);
+  assert.deepEqual([...tools.keys()], ['sw_status', 'sw_plan', 'sw_build', 'sw_inspect', 'sw_inspect_part', 'sw_export']);
   assert.match(tools.get('sw_plan').description, /RECIPE\.md/);
+  assert.match(tools.get('sw_plan').description, /assembly/);
+  assert.match(tools.get('sw_inspect_part').description, /圆边/);
+  assert.equal(tools.get('sw_inspect_part').parameters.required[0], 'part_path');
   assert.equal(tools.get('sw_plan').parameters.required[0], 'recipe_path');
   assert.equal(typeof tools.get('sw_plan').output.render, 'function');
   assert.ok(effectCount >= 6);
@@ -124,5 +163,36 @@ test('a plan id is tied to the approving agent', async () => {
   await assert.rejects(
     () => tools.get('sw_export').execute({ plan_id: result.plan_id }, other),
     /不属于当前会话/,
+  );
+});
+
+test('an assembly recipe is planned as a new SLDASM with component files checked', async () => {
+  const setup = makePlugin(true);
+  const recipePath = writeAssemblyFixture(setup.cwd);
+  const result = await setup.tools.get('sw_plan').execute({ recipe_path: recipePath }, exec);
+  assert.equal(result.approved, true);
+  assert.equal(result.kind, 'assembly');
+  assert.match(result.target_dir, /测试装配/);
+  assert.match(result.summary, /装配组件/);
+  assert.match(result.summary, /圆柱面/);
+  assert.match(result.summary, /SLDASM/);
+});
+
+test('an assembly plan rejects missing component files and outside-workspace parts', async () => {
+  const setup = makePlugin(true);
+  const recipePath = writeAssemblyFixture(setup.cwd, {
+    components: [
+      { id: 'crank', label: '曲柄体', file: 'reference/实验/不存在.SLDPRT', fixed: true },
+    ],
+    mates: [],
+    checks: { componentCount: 1 },
+  });
+  await assert.rejects(
+    () => setup.tools.get('sw_plan').execute({ recipe_path: recipePath }, exec),
+    /不存在/,
+  );
+  await assert.rejects(
+    () => setup.tools.get('sw_inspect_part').execute({ part_path: '..\\outside.SLDPRT' }, exec),
+    /工作区内/,
   );
 });

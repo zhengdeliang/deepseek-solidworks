@@ -14,6 +14,9 @@ const PARAM_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const PLANE_BASES = new Set(['Front', 'Top', 'Right']);
 const AXES = new Set(['X', 'Y', 'Z']);
 const FORMATS = new Set(['step', 'stl', 'pdf']);
+const RECIPE_TYPES = new Set(['part', 'assembly']);
+const MATE_TYPES = new Set(['coincident', 'concentric', 'distance']);
+const MATE_ALIGNS = new Set(['aligned', 'antialigned']);
 const FEATURE_KINDS = new Set([
   'extrude', 'revolve', 'hole', 'fillet', 'pattern_linear', 'pattern_circular',
 ]);
@@ -530,6 +533,314 @@ function validateCircularPattern(raw, base, ctx) {
   return { id: raw.id, kind: 'pattern_circular', features, axis: raw.axis, count };
 }
 
+function vectorLength(vector) {
+  return Math.hypot(vector[0], vector[1], vector[2]);
+}
+
+function validateDisplayLabel(value, where, ctx, used, what) {
+  if (typeof value !== 'string' || value.trim() === '') {
+    ctx.error(where, `必须给${what}的中文显示名 label`);
+    return '';
+  }
+  const label = value.trim();
+  if (label.length > 40) ctx.error(where, '不能超过 40 个字符');
+  if (/[@\r\n\t]/.test(label)) ctx.error(where, '不能包含 @ 或控制字符');
+  if (used.has(label)) ctx.error(where, `label ${JSON.stringify(label)} 重复`);
+  used.add(label);
+  return label;
+}
+
+function validateComponentFile(value, where, ctx) {
+  if (typeof value !== 'string' || value.trim() === '') {
+    ctx.error(where, '不能为空');
+    return '';
+  }
+  const file = value.trim();
+  if (!/\.sldprt$/i.test(file)) {
+    ctx.error(where, '必须是 .SLDPRT 零件文件');
+  }
+  if (/^(?:[A-Za-z]:[\\/]|\\\\|\/)/.test(file) || file.split(/[\\/]/).includes('..')) {
+    ctx.error(where, '必须是当前工作区内的相对路径');
+  }
+  return file;
+}
+
+function validateAssemblyComponents(raw, ctx) {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    ctx.error('components', '至少需要一个装配组件');
+    return [];
+  }
+  const components = [];
+  raw.forEach((item, index) => {
+    const at = `components[${index}]`;
+    if (!isRecord(item)) {
+      ctx.error(at, '必须是对象');
+      return;
+    }
+    checkKeys(item, ['id', 'label', 'file', 'fixed', 'position'], at, ctx);
+    if (typeof item.id !== 'string' || !ID_PATTERN.test(item.id)) {
+      ctx.error(`${at}.id`, '只能由字母、数字、下划线组成，且不能以数字开头');
+    } else if (ctx.componentIds.has(item.id)) {
+      ctx.error(`${at}.id`, `id ${JSON.stringify(item.id)} 重复`);
+    }
+    const label = validateDisplayLabel(item.label, `${at}.label`, ctx, ctx.assemblyLabels, '装配组件');
+    const file = validateComponentFile(item.file, `${at}.file`, ctx);
+    const fixed = item.fixed === undefined ? false : boolean(item.fixed, `${at}.fixed`, ctx);
+    const component = {
+      id: item.id,
+      label,
+      file,
+      fixed,
+    };
+    if (item.position !== undefined) component.position = resolveVec3(item.position, `${at}.position`, ctx);
+    if (typeof item.id === 'string' && ID_PATTERN.test(item.id) && !ctx.componentIds.has(item.id)) {
+      ctx.componentIds.add(item.id);
+      components.push(component);
+    }
+  });
+  return components;
+}
+
+function validateMateRef(raw, where, ctx) {
+  if (!isRecord(raw)) {
+    ctx.error(where, '必须是配合引用对象');
+    return null;
+  }
+  checkKeys(raw, ['component', 'plane', 'face', 'circularEdge', 'cylindricalFace'], where, ctx);
+  if (typeof raw.component !== 'string' || !ctx.componentIds.has(raw.component)) {
+    ctx.error(`${where}.component`, '必须引用 components 里定义的组件 id');
+    return null;
+  }
+  const selectors = ['plane', 'face', 'circularEdge', 'cylindricalFace'].filter((key) => raw[key] !== undefined);
+  if (selectors.length !== 1) {
+    ctx.error(where, '必须且只能给 plane、face、circularEdge、cylindricalFace 中的一个引用');
+    return null;
+  }
+  const selector = selectors[0];
+  const ref = { component: raw.component };
+  if (selector === 'plane') {
+    if (typeof raw.plane !== 'string' || raw.plane.trim() === '') {
+      ctx.error(`${where}.plane`, '必须给零件里的参考平面名称');
+      return null;
+    }
+    ref.plane = raw.plane.trim();
+    return ref;
+  }
+  if (selector === 'face') {
+    if (!isRecord(raw.face)) {
+      ctx.error(`${where}.face`, '必须是 { normal, point, ... } 对象');
+      return null;
+    }
+    checkKeys(raw.face, ['normal', 'point', 'tolerance', 'area', 'areaTolerance'], `${where}.face`, ctx);
+    if (raw.face.normal === undefined || raw.face.point === undefined) {
+      ctx.error(`${where}.face`, '必须给 normal 和 point');
+      return null;
+    }
+    const normal = resolveVec3(raw.face.normal, `${where}.face.normal`, ctx);
+    if (vectorLength(normal) < 1e-6) ctx.error(`${where}.face.normal`, '不能是零向量');
+    const point = resolveVec3(raw.face.point, `${where}.face.point`, ctx);
+    let tolerance = 0.1;
+    if (raw.face.tolerance !== undefined) {
+      tolerance = finiteNumber(raw.face.tolerance, `${where}.face.tolerance`, ctx);
+      if (tolerance < 0) ctx.error(`${where}.face.tolerance`, '不能小于 0');
+    }
+    ref.face = { normal, point, tolerance };
+    if (raw.face.area !== undefined) ref.face.area = positiveRef(raw.face.area, `${where}.face.area`, ctx);
+    if (raw.face.areaTolerance !== undefined) {
+      const areaTolerance = finiteNumber(raw.face.areaTolerance, `${where}.face.areaTolerance`, ctx);
+      if (areaTolerance < 0) ctx.error(`${where}.face.areaTolerance`, '不能小于 0');
+      ref.face.areaTolerance = areaTolerance;
+    } else if (ref.face.area !== undefined) {
+      ref.face.areaTolerance = 0.1;
+    }
+    return ref;
+  }
+  if (selector === 'circularEdge') {
+    if (!isRecord(raw.circularEdge)) {
+      ctx.error(`${where}.circularEdge`, '必须是 { diameter, ... } 对象');
+      return null;
+    }
+    checkKeys(raw.circularEdge, ['diameter', 'center', 'axis', 'tolerance'], `${where}.circularEdge`, ctx);
+    if (raw.circularEdge.diameter === undefined) {
+      ctx.error(`${where}.circularEdge.diameter`, '必须给圆边直径');
+      return null;
+    }
+    let tolerance = 0.1;
+    if (raw.circularEdge.tolerance !== undefined) {
+      tolerance = finiteNumber(raw.circularEdge.tolerance, `${where}.circularEdge.tolerance`, ctx);
+      if (tolerance < 0) ctx.error(`${where}.circularEdge.tolerance`, '不能小于 0');
+    }
+    ref.circularEdge = {
+      diameter: positiveRef(raw.circularEdge.diameter, `${where}.circularEdge.diameter`, ctx),
+      tolerance,
+    };
+    if (raw.circularEdge.center !== undefined) {
+      ref.circularEdge.center = resolveVec3(raw.circularEdge.center, `${where}.circularEdge.center`, ctx);
+    }
+    if (raw.circularEdge.axis !== undefined) {
+      const axis = resolveVec3(raw.circularEdge.axis, `${where}.circularEdge.axis`, ctx);
+      if (vectorLength(axis) < 1e-6) ctx.error(`${where}.circularEdge.axis`, '不能是零向量');
+      ref.circularEdge.axis = axis;
+    }
+    return ref;
+  }
+  if (!isRecord(raw.cylindricalFace)) {
+    ctx.error(`${where}.cylindricalFace`, '必须是 { diameter, ... } 对象');
+    return null;
+  }
+  checkKeys(raw.cylindricalFace, ['diameter', 'center', 'axis', 'tolerance', 'area', 'areaTolerance'], `${where}.cylindricalFace`, ctx);
+  if (raw.cylindricalFace.diameter === undefined) {
+    ctx.error(`${where}.cylindricalFace.diameter`, '必须给圆柱面直径');
+    return null;
+  }
+  let cylinderTolerance = 0.1;
+  if (raw.cylindricalFace.tolerance !== undefined) {
+    cylinderTolerance = finiteNumber(raw.cylindricalFace.tolerance, `${where}.cylindricalFace.tolerance`, ctx);
+    if (cylinderTolerance < 0) ctx.error(`${where}.cylindricalFace.tolerance`, '不能小于 0');
+  }
+  ref.cylindricalFace = {
+    diameter: positiveRef(raw.cylindricalFace.diameter, `${where}.cylindricalFace.diameter`, ctx),
+    tolerance: cylinderTolerance,
+  };
+  if (raw.cylindricalFace.center !== undefined) {
+    ref.cylindricalFace.center = resolveVec3(raw.cylindricalFace.center, `${where}.cylindricalFace.center`, ctx);
+  }
+  if (raw.cylindricalFace.axis !== undefined) {
+    const axis = resolveVec3(raw.cylindricalFace.axis, `${where}.cylindricalFace.axis`, ctx);
+    if (vectorLength(axis) < 1e-6) ctx.error(`${where}.cylindricalFace.axis`, '不能是零向量');
+    ref.cylindricalFace.axis = axis;
+  }
+  if (raw.cylindricalFace.area !== undefined) ref.cylindricalFace.area = positiveRef(raw.cylindricalFace.area, `${where}.cylindricalFace.area`, ctx);
+  if (raw.cylindricalFace.areaTolerance !== undefined) {
+    const areaTolerance = finiteNumber(raw.cylindricalFace.areaTolerance, `${where}.cylindricalFace.areaTolerance`, ctx);
+    if (areaTolerance < 0) ctx.error(`${where}.cylindricalFace.areaTolerance`, '不能小于 0');
+    ref.cylindricalFace.areaTolerance = areaTolerance;
+  } else if (ref.cylindricalFace.area !== undefined) {
+    ref.cylindricalFace.areaTolerance = 0.1;
+  }
+  return ref;
+}
+
+function validateAssemblyMates(raw, ctx) {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) {
+    ctx.error('mates', '必须是数组');
+    return [];
+  }
+  const mates = [];
+  raw.forEach((item, index) => {
+    const at = `mates[${index}]`;
+    if (!isRecord(item)) {
+      ctx.error(at, '必须是对象');
+      return;
+    }
+    checkKeys(item, ['id', 'label', 'type', 'refs', 'align', 'flip', 'distance'], at, ctx);
+    if (typeof item.id !== 'string' || !ID_PATTERN.test(item.id)) {
+      ctx.error(`${at}.id`, '只能由字母、数字、下划线组成，且不能以数字开头');
+    } else if (ctx.mateIds.has(item.id)) {
+      ctx.error(`${at}.id`, `id ${JSON.stringify(item.id)} 重复`);
+    }
+    const label = validateDisplayLabel(item.label, `${at}.label`, ctx, ctx.assemblyLabels, '配合');
+    if (!MATE_TYPES.has(item.type)) {
+      ctx.error(`${at}.type`, '只能是 coincident、concentric 或 distance');
+    }
+    let refs = null;
+    if (!Array.isArray(item.refs) || item.refs.length !== 2) {
+      ctx.error(`${at}.refs`, '必须正好给两个配合引用');
+    } else {
+      refs = item.refs.map((ref, refIndex) => validateMateRef(ref, `${at}.refs[${refIndex}]`, ctx));
+    }
+    if (refs && refs[0] && refs[1]) {
+      const planarA = Boolean(refs[0].plane || refs[0].face);
+      const planarB = Boolean(refs[1].plane || refs[1].face);
+      if (item.type === 'concentric') {
+        const roundA = Boolean(refs[0].circularEdge || refs[0].cylindricalFace);
+        const roundB = Boolean(refs[1].circularEdge || refs[1].cylindricalFace);
+        if (!(roundA && roundB)) {
+          ctx.error(`${at}.refs`, 'concentric 需要两个 circularEdge 或 cylindricalFace 引用');
+        }
+      }
+      if ((item.type === 'coincident' || item.type === 'distance') && !(planarA && planarB)) {
+        ctx.error(`${at}.refs`, `${item.type} 需要两个 plane 或 face 引用`);
+      }
+    }
+    let align = 'aligned';
+    if (item.align !== undefined) {
+      if (!MATE_ALIGNS.has(item.align)) ctx.error(`${at}.align`, '只能是 aligned 或 antialigned');
+      else align = item.align;
+    }
+    const flip = item.flip === undefined ? false : boolean(item.flip, `${at}.flip`, ctx);
+    let distance;
+    if (item.type === 'distance') {
+      if (item.distance === undefined) ctx.error(`${at}.distance`, 'distance 配合必须给 distance');
+      else distance = positiveRef(item.distance, `${at}.distance`, ctx);
+    } else if (item.distance !== undefined) {
+      ctx.error(`${at}.distance`, '只有 distance 配合才能给 distance');
+    }
+    const mate = {
+      id: item.id,
+      label,
+      type: item.type,
+      refs,
+      align,
+      flip,
+    };
+    if (distance !== undefined) mate.distance = distance;
+    if (typeof item.id === 'string' && ID_PATTERN.test(item.id) && !ctx.mateIds.has(item.id)) {
+      ctx.mateIds.add(item.id);
+      mates.push(mate);
+    }
+  });
+  return mates;
+}
+
+function validateAssemblyChecks(value, ctx) {
+  if (value === undefined) {
+    ctx.error('checks', '至少给 componentCount、mateCount 或 bbox 之一，作为装配后检查');
+    return {};
+  }
+  if (!isRecord(value)) {
+    ctx.error('checks', '必须是对象');
+    return {};
+  }
+  checkKeys(value, ['componentCount', 'mateCount', 'bbox', 'bboxTolerance'], 'checks', ctx);
+  const result = {};
+  let hasCheck = false;
+  if (value.componentCount !== undefined) {
+    const count = integer(value.componentCount, 'checks.componentCount', ctx);
+    if (count < 1) ctx.error('checks.componentCount', '必须大于等于 1');
+    result.componentCount = count;
+    hasCheck = true;
+  }
+  if (value.mateCount !== undefined) {
+    const count = integer(value.mateCount, 'checks.mateCount', ctx);
+    if (count < 0) ctx.error('checks.mateCount', '不能小于 0');
+    result.mateCount = count;
+    hasCheck = true;
+  }
+  if (value.bbox !== undefined) {
+    if (!isRecord(value.bbox)) ctx.error('checks.bbox', '必须是 { min, max }');
+    else {
+      checkKeys(value.bbox, ['min', 'max'], 'checks.bbox', ctx);
+      const min = point3(value.bbox.min, 'checks.bbox.min', ctx);
+      const max = point3(value.bbox.max, 'checks.bbox.max', ctx);
+      for (let i = 0; i < 3; i += 1) {
+        if (min[i] > max[i]) ctx.error('checks.bbox', `第 ${i + 1} 个方向 min 不能大于 max`);
+      }
+      result.bbox = { min, max };
+      hasCheck = true;
+    }
+  }
+  if (value.bboxTolerance !== undefined) {
+    const tolerance = finiteNumber(value.bboxTolerance, 'checks.bboxTolerance', ctx);
+    if (tolerance < 0) ctx.error('checks.bboxTolerance', '不能小于 0');
+    result.bboxTolerance = tolerance;
+  }
+  if (!hasCheck) ctx.error('checks', '至少给 componentCount、mateCount 或 bbox 之一，作为装配后检查');
+  if (result.bbox !== undefined && result.bboxTolerance === undefined) result.bboxTolerance = 0.1;
+  return result;
+}
+
 function validateFeature(raw, base, priorIds, ctx) {
   if (!isRecord(raw)) {
     ctx.error(base, '必须是对象');
@@ -570,6 +881,7 @@ function validateFeature(raw, base, priorIds, ctx) {
 }
 
 function validateChecks(value, ctx) {
+  if (ctx.kind === 'assembly') return validateAssemblyChecks(value, ctx);
   if (value === undefined) {
     ctx.error('checks', '至少给 bodyCount、bbox 或 volume 之一，作为建完后的检查');
     return {};
@@ -621,19 +933,21 @@ function validateChecks(value, ctx) {
 }
 
 function validateOutputs(value, ctx) {
-  if (value === undefined) return { formats: ['step', 'stl', 'pdf'], overwrite: false };
+  const defaults = ctx.kind === 'assembly' ? ['step'] : ['step', 'stl', 'pdf'];
+  if (value === undefined) return { formats: defaults, overwrite: false };
   if (!isRecord(value)) {
     ctx.error('outputs', '必须是对象');
-    return { formats: ['step', 'stl', 'pdf'], overwrite: false };
+    return { formats: defaults, overwrite: false };
   }
   checkKeys(value, ['formats', 'overwrite'], 'outputs', ctx);
-  let formats = ['step', 'stl', 'pdf'];
+  let formats = defaults;
   if (value.formats !== undefined) {
     if (!Array.isArray(value.formats)) ctx.error('outputs.formats', '必须是数组');
     else {
       formats = [];
       for (const format of value.formats) {
         if (!FORMATS.has(format)) ctx.error('outputs.formats', `不支持格式 ${JSON.stringify(format)}`);
+        else if (ctx.kind === 'assembly' && format !== 'step') ctx.error('outputs.formats', 'v3 装配体暂时只支持 step（原生 SLDASM 和 PNG 总会生成）');
         else if (!formats.includes(format)) formats.push(format);
       }
     }
@@ -682,7 +996,70 @@ function featureSummary(feature, labels) {
   }
 }
 
+function mateRefSummary(ref) {
+  if (ref.plane) return `参考平面「${ref.plane}」`;
+  if (ref.face) {
+    return `法向 [${ref.face.normal.join(',')}]、点 [${ref.face.point.join(',')}] 的平面`;
+  }
+  if (ref.circularEdge) {
+    const center = ref.circularEdge.center ? `，中心 [${ref.circularEdge.center.join(',')}]` : '';
+    return `Ø${ref.circularEdge.diameter} 圆边${center}`;
+  }
+  if (ref.cylindricalFace) {
+    const center = ref.cylindricalFace.center ? `，轴心 [${ref.cylindricalFace.center.join(',')}]` : '';
+    return `Ø${ref.cylindricalFace.diameter} 圆柱面${center}`;
+  }
+  return '未知引用';
+}
+
+function mateSummary(mate) {
+  const type = mate.type === 'coincident'
+    ? '重合'
+    : mate.type === 'concentric' ? '同轴' : `距离 ${mate.distance} mm`;
+  const align = mate.align === 'antialigned' ? '，反向对齐' : '';
+  return `${type}（${mateRefSummary(mate.refs[0])} ↔ ${mateRefSummary(mate.refs[1])}${align}）`;
+}
+
+function buildAssemblySummary(recipe, normalized, target) {
+  const lines = [];
+  lines.push(`装配体：${recipe.name}（${recipe.units}）`);
+  lines.push(`说明：${recipe.summary}`);
+  if (recipe.assumptions.length > 0) {
+    lines.push('假设与限制：');
+    for (const item of recipe.assumptions) lines.push(`- ${item}`);
+  }
+  const params = Object.entries(recipe.parameters);
+  if (params.length > 0) {
+    lines.push(`参数：${params.map(([key, value]) => `${key}=${value}`).join('，')}`);
+  }
+  lines.push('装配组件：');
+  recipe.components.forEach((component, index) => {
+    lines.push(`${index + 1}. ${component.label} — ${component.file}${component.fixed ? '（固定）' : ''}${component.position ? `，初始位置 [${component.position.join(',')}] mm` : ''}`);
+  });
+  if (recipe.mates.length === 0) {
+    lines.push('装配配合：无');
+  } else {
+    lines.push('装配配合：');
+    recipe.mates.forEach((mate, index) => {
+      lines.push(`${index + 1}. ${mate.label} — ${mateSummary(mate)}`);
+    });
+  }
+  const check = normalized.checks;
+  const checkParts = [];
+  if (check.componentCount !== undefined) checkParts.push(`顶层组件 ${check.componentCount} 个`);
+  if (check.mateCount !== undefined) checkParts.push(`配合 ${check.mateCount} 条`);
+  if (check.bbox) {
+    checkParts.push(`包围盒 ${check.bbox.min.join(',')} 到 ${check.bbox.max.join(',')} mm（容差 ${check.bboxTolerance}）`);
+  }
+  lines.push(`装配后检查：${checkParts.join('；')}`);
+  const formats = ['SLDASM', ...normalized.outputs.formats.map((item) => item.toUpperCase()), 'PNG'];
+  lines.push(`输出：${target}（${formats.join(' / ')}），${normalized.outputs.overwrite ? '允许覆盖同名输出' : '不覆盖已有输出'}`);
+  lines.push('SolidWorks 中只新建这个装配体；组件只读，不会修改已有零件文件。');
+  return lines.join('\n');
+}
+
 function buildSummary(recipe, normalized, target) {
+  if (normalized.kind === 'assembly') return buildAssemblySummary(recipe, normalized, target);
   const lines = [];
   lines.push(`零件：${recipe.name}（${recipe.units}）`);
   lines.push(`说明：${recipe.summary}`);
@@ -736,20 +1113,30 @@ export function parseRecipeText(text, options = {}) {
 
 export function parseRecipe(raw, options = {}) {
   if (!isRecord(raw)) throw new RecipeError(['顶层必须是 JSON 对象']);
+  const requestedType = raw.type === undefined ? 'part' : raw.type;
+  const kind = RECIPE_TYPES.has(requestedType) ? requestedType : 'part';
   const ctx = {
     issues: [],
+    kind,
     parameters: {},
     featureIds: new Set(),
     featureLabels: new Set(),
     planeIds: new Set(),
+    componentIds: new Set(),
+    mateIds: new Set(),
+    assemblyLabels: new Set(),
     copyCounter: 0,
     error(where, message) {
       this.issues.push(`${where}: ${message}`);
     },
   };
-  const allowedTop = ['schema', 'name', 'units', 'summary', 'assumptions', 'parameters', 'planes', 'features', 'checks', 'outputs'];
+  const allowedTop = [
+    'schema', 'type', 'name', 'units', 'summary', 'assumptions', 'parameters',
+    'planes', 'features', 'components', 'mates', 'checks', 'outputs',
+  ];
   checkKeys(raw, allowedTop, '', ctx);
   if (raw.schema !== 1) ctx.error('schema', '必须是 1');
+  if (!RECIPE_TYPES.has(requestedType)) ctx.error('type', '只能是 part 或 assembly');
   const name = validateRecipeName(raw.name, ctx);
   const units = raw.units === undefined ? 'mm' : validateUnit(raw.units, 'units', ctx);
   if (typeof raw.summary !== 'string' || raw.summary.trim() === '') ctx.error('summary', '请写一句给人看的方案说明');
@@ -777,21 +1164,32 @@ export function parseRecipe(raw, options = {}) {
     }
   }
 
-  const planes = validateCustomPlanes(raw.planes, ctx);
-
-  if (!Array.isArray(raw.features) || raw.features.length === 0) {
-    ctx.error('features', '至少需要一个建模特征');
-  }
-  const features = [];
-  if (Array.isArray(raw.features)) {
-    raw.features.forEach((item, index) => {
-      const before = ctx.issues.length;
-      const feature = validateFeature(item, `features[${index}]`, ctx.featureIds, ctx);
-      if (feature && ctx.issues.length === before) {
-        features.push(feature);
-        ctx.featureIds.add(feature.id);
-      }
-    });
+  let planes = [];
+  let features = [];
+  let components = [];
+  let mates = [];
+  if (kind === 'assembly') {
+    if (raw.features !== undefined) ctx.error('features', '装配体配方不支持 features；组件请写到 components');
+    if (raw.planes !== undefined) ctx.error('planes', '装配体配方不支持 planes');
+    components = validateAssemblyComponents(raw.components, ctx);
+    mates = validateAssemblyMates(raw.mates, ctx);
+  } else {
+    if (raw.components !== undefined) ctx.error('components', '单件配方不支持 components；装配体请把 type 设为 assembly');
+    if (raw.mates !== undefined) ctx.error('mates', '单件配方不支持 mates');
+    planes = validateCustomPlanes(raw.planes, ctx);
+    if (!Array.isArray(raw.features) || raw.features.length === 0) {
+      ctx.error('features', '至少需要一个建模特征');
+    }
+    if (Array.isArray(raw.features)) {
+      raw.features.forEach((item, index) => {
+        const before = ctx.issues.length;
+        const feature = validateFeature(item, `features[${index}]`, ctx.featureIds, ctx);
+        if (feature && ctx.issues.length === before) {
+          features.push(feature);
+          ctx.featureIds.add(feature.id);
+        }
+      });
+    }
   }
 
   const checks = validateChecks(raw.checks, ctx);
@@ -799,22 +1197,41 @@ export function parseRecipe(raw, options = {}) {
 
   if (ctx.issues.length > 0) throw new RecipeError(ctx.issues);
 
-  const recipe = {
-    schema: 1,
-    name,
-    units,
-    summary,
-    assumptions,
-    parameters: ctx.parameters,
-    planes,
-    features,
-    checks,
-    outputs,
-  };
-  const normalized = {
-    ...recipe,
-    features,
-  };
+  let recipe;
+  let normalized;
+  if (kind === 'assembly') {
+    recipe = {
+      schema: 1,
+      type: 'assembly',
+      kind: 'assembly',
+      name,
+      units,
+      summary,
+      assumptions,
+      parameters: ctx.parameters,
+      components,
+      mates,
+      checks,
+      outputs,
+    };
+    normalized = { ...recipe, planes: [], features: [] };
+  } else {
+    recipe = {
+      schema: 1,
+      type: 'part',
+      kind: 'part',
+      name,
+      units,
+      summary,
+      assumptions,
+      parameters: ctx.parameters,
+      planes,
+      features,
+      checks,
+      outputs,
+    };
+    normalized = { ...recipe, features };
+  }
   const workspaceOutput = options.outputRoot ?? 'models';
   const target = `${workspaceOutput}/${name}`;
   return {
@@ -833,6 +1250,24 @@ export function validateRecipeObject(raw) {
 export function evaluateChecks(normalized, metrics) {
   const checks = normalized.checks;
   const results = [];
+  if (checks.componentCount !== undefined) {
+    const actual = metrics.componentCount;
+    results.push({
+      name: 'componentCount',
+      expected: checks.componentCount,
+      actual,
+      pass: actual === checks.componentCount,
+    });
+  }
+  if (checks.mateCount !== undefined) {
+    const actual = metrics.mateCount;
+    results.push({
+      name: 'mateCount',
+      expected: checks.mateCount,
+      actual,
+      pass: actual === checks.mateCount,
+    });
+  }
   if (checks.bodyCount !== undefined) {
     const actual = metrics.bodyCount;
     results.push({

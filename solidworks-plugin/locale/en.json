@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "SolidWorks modeling",
-    "description": "Turn a conversation and drawings into an approved part plan, then build, check, and export it in SolidWorks.",
+    "title": "SolidWorks modeling and assembly",
+    "description": "Turn a conversation and drawings into an approved part or assembly plan, then build or assemble, check, and export it in SolidWorks.",
     "detail": "docs/DETAIL.en.md"
   }
 }

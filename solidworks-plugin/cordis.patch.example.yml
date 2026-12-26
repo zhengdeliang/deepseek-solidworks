@@ -9,3 +9,4 @@
         solidworksExecutable: C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS\SLDWORKS.exe
         partTemplate: C:\ProgramData\SOLIDWORKS\SOLIDWORKS 2023\templates\gb_part.prtdot
         drawingTemplate: C:\ProgramData\SOLIDWORKS\SOLIDWORKS 2023\templates\gb_a3.drwdot
+        assemblyTemplate: C:\ProgramData\SOLIDWORKS\SOLIDWORKS 2023\templates\gb_assembly.asmdot

@@ -1,9 +1,9 @@
 {
   "name": "@local/solidworks-harness",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
-  "description": "Plan and build SolidWorks parts from a DeepSeek Harness conversation.",
+  "description": "Plan and build SolidWorks parts and assemblies from a DeepSeek Harness conversation.",
   "exports": {
     ".": "./index.js",
     "./locale/*.json": "./locale/*.json",
