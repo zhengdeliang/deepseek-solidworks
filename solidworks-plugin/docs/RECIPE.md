@@ -4,7 +4,7 @@
 
 写配方前先确定所有尺寸。缺失或不确定的尺寸先问用户；只能估算时，把估算值写进 `assumptions`，并在最后仍由用户在方案确认卡里看到它。不要把估算值当成测量值。
 
-示例：插件目录下的 `examples/plate.json`；第三版装配体示例见仓库根目录的 `plans/健身车脚踏曲柄装配.json`。
+示例：插件目录下的 `examples/plate.json`；第三版装配体示例见仓库根目录的 `plans/健身车脚踏曲柄装配.json`；第四版工程图示例见 `plans/壁装阅读灯转轴座装配图.json`。
 
 ## 顶层字段
 
@@ -25,7 +25,7 @@
 ```
 
 - `schema` 必须是 `1`。
-- `type` 可选，缺省或 `"part"` 表示单件配方，`"assembly"` 表示第三版装配体配方。两种配方不能混用 `features`/`planes` 和 `components`/`mates`。
+- `type` 可选，缺省或 `"part"` 表示单件配方，`"assembly"` 表示第三版装配体配方，`"drawing"` 表示第四版工程图配方。三种配方不能混用各自的字段。
 - `name` 是零件名、SolidWorks 文档名和输出文件夹/文件名，最长 60 个字符。**没有特殊命名要求时默认用中文名**，例如 `底板_100x60`、`健身车脚踏曲柄`，不要用英文别名、英文缩写或拼音代替；用户明确指定了名字才按用户的。可以使用中文、字母、数字、空格和常见标点（包括全角括号 `（）`）；不能包含 Windows 文件名禁用字符 `< > : " / \ | ? *` 或控制字符，不能以点开头或结尾，也不能使用 `CON`、`NUL`、`COM1` 这类 Windows 保留设备名。
 - `units` 目前只能是 `"mm"`。角度一律用度。
 - `summary` 必填，写给用户看，确认卡会显示它。
@@ -94,6 +94,58 @@
 - 装配检查用 `componentCount`（顶层组件数）、`mateCount`（已加配合数）和 `bbox`（所有组件合并的全局包围盒）；`bodyCount` 和 `volume` 是单件专用，装配配方里会报错。至少给一项检查。
 - 装配配方的 `outputs.formats` 目前只允许 `step`；原生 `.SLDASM` 和 PNG 总是生成。装配体 PDF 预览和 STL 暂时不做。
 - 装配体只做顶层组件，不做子装配、柔性组件、BOM、爆炸视图、干涉检查、运动/接触或正式工程图。组件必须已存在；不根据装配图新建零件。
+
+## 工程图配方（第四版）
+
+`type: "drawing"` 的配方只读取已存在的 `.SLDASM`，新建一份工程图，不新建或修改零件/装配体。顶层用 `source`、`template`、`views`、`sections`、`dimensions`、`notes`、`bom`、`balloons`、`titleBlock`，可选 `projectionSymbol`：
+
+```json
+{
+  "schema": 1,
+  "type": "drawing",
+  "name": "壁装阅读灯转轴座装配图",
+  "units": "mm",
+  "summary": "按 J-5 出 A3 装配图",
+  "assumptions": ["尺寸坐标按 J-5"],
+  "source": "models/壁装阅读灯转轴座装配/壁装阅读灯转轴座装配.SLDASM",
+  "template": "solidworks-plugin/templates/GB_A3_GB_工程图.drwdot",
+  "views": [
+    {"id": "top", "orientation": "*Top", "label": "", "position": [100, 80]},
+    {"id": "install", "orientation": "*Left", "label": "安装面视图", "position": [310, 210]}
+  ],
+  "sections": [
+    {"id": "section", "parent": "top", "label": "A", "position": [100, 210], "sectionLine": [20, 80, 180, 80]}
+  ],
+  "dimensions": [
+    {"kind": "linear", "p0": [43, 252], "p1": [139, 252], "p3": [43, 246], "p4": [139, 246],
+     "textPoint": [91, 255], "value": 96, "angle": 0, "textHeight": 3.5}
+  ],
+  "notes": [{"text": "技术要求", "point": [250, 172], "height": 5}],
+  "bom": {
+    "view": "top",
+    "tableTemplate": "solidworks-plugin/templates/GB_BOM_GB.sldbomtbt",
+    "position": [225, 130],
+    "rows": [{"code": " ", "name": "灯臂插轴", "material": "1060 铝合金", "unitMass": " ", "totalMass": " ", "remark": ""}]
+  },
+  "balloons": {"view": "section"},
+  "titleBlock": {"name": "壁装阅读灯转轴座", "drawingNumber": "J-00", "mass": 0.308, "scale": "1:1", "unitName": "（单位名称）", "sheetCount": "1"},
+  "projectionSymbol": {"center": [390, 9]},
+  "checks": {"viewCount": 3, "sectionCount": 1, "bomRows": 3, "balloonCount": 3, "dimensionCount": 9, "noteCount": 6},
+  "outputs": {"formats": ["pdf", "dwg"], "overwrite": false}
+}
+```
+
+- `source`、`template`、`bom.tableTemplate` 都是工作区内的相对路径；`sw_plan` 会检查文件存在和扩展名。`name` 同时用作输出目录/文件名，图名和标题栏名称可以不同。
+- `views` 至少一个；`id` 用于后面引用，`orientation` 是 SolidWorks 视图方向（常用 `*Top`、`*Left`、`*Front`，中文环境自动回退到 `*上视` 等），`position` 是图纸左下角起算的 mm 坐标，`label` 可空。
+- `sections` 是剖视图数组；`parent` 必须是已声明的视图 id；`sectionLine` 是图纸坐标 `[x1,y1,x2,y2]`（mm），`label: "A"` 会生成 A-A。
+- `dimensions` 支持 `linear` 和 `diameter`。线性给 `p0/p1`（尺寸线两端）、`p3/p4`（尺寸界线参考点）、`textPoint`、`value`、`angle`（度）和 `textHeight`；直径给 `center`、`radius`、`textPoint`、`value`、`textHeight`。`text` 可覆盖显示文字（例如 `2×Ø7`）。尺寸是图纸上的非关联尺寸，由配方值决定，不读取模型自动尺寸。
+- `notes` 是普通注释；`point` 用图纸坐标。`font` 可以给该条注释单独指定字体（例如配合文字用 `Arial` 显示 `Ø`）；不写时用文档的注释字体。
+- `bom` 必须给 `view`、`tableTemplate`、`position` 和 `rows`；行顺序按 J-5 样例是表头在下、序号从下到上，所以在 `rows` 里按 BOM 序号 3→2→1 写。`code`/`unitMass`/`totalMass` 用单个空格可以留空。
+- `balloons.view` 是序号所在的视图；`sw_build` 用 SolidWorks 自动序号，按 BOM 序号编号。
+- `titleBlock` 的 `mass` 是 kg；`unitName` 缺省为“（单位名称）”，`sheetCount` 缺省为“1”。标题栏的名称/图号/重量/比例/张数会被覆盖；旧的文件名链接会断开。
+- `projectionSymbol.center` 可选；在本版默认 A3 标题栏右下角画第一角投影符号。模板、标题栏来源和许可见 `templates/README.md`。
+- 工程图检查用 `viewCount`、`sectionCount`、`bomRows`、`balloonCount`、`dimensionCount`、`noteCount`，至少给一项；全部通过才允许导出。
+- 当前不支持多页、子装配、自动排列视图、自动加模型尺寸、手动拖拽后的持久化布局；配合文字是普通注释，不带引线。
 
 ## 坐标和方向约定
 
@@ -313,16 +365,17 @@
 }
 ```
 
-- `formats` 可包含 `step`、`stl`、`pdf`。`.SLDPRT` 和 `.png` 截图总是生成。
+- `formats` 可包含 `step`、`stl`、`pdf`、`dwg`，但必须和配方类型匹配：单件可用 `step`/`stl`/`pdf`，装配体只能用 `step`，工程图只能用 `pdf`/`dwg`。`.SLDPRT`/`.SLDASM`/`.SLDDRW` 和 `.png` 截图总是生成。
 - 装配体配方的 `formats` 只能包含 `step`；`.SLDASM` 和 `.png` 总是生成，装配体 STL/PDF 暂时不做。
-- 文件写到 `<工作区>/<outputRoot>/<name>/`，缺省 `outputRoot` 是 `models`。
+- 单件/装配体文件写到 `<工作区>/<outputRoot>/<name>/`，缺省 `outputRoot` 是 `models`；工程图写到 `<工作区>/<drawingOutputRoot>/<name>/`，缺省 `drawingOutputRoot` 是 `drawings`。
 - 默认不覆盖已有文件。确实要覆盖时，把 `overwrite` 设为 `true`，用户会在确认卡里看到这个提示。
-- PDF 是临时工程图生成的第一角三视图预览，没有尺寸标注、公差或标题栏填写；不是正式工程图。
+- 单件/装配体的 PDF 是临时工程图生成的第一角三视图预览，没有尺寸标注、公差或标题栏填写；不是正式工程图。工程图的 PDF 才包含视图、尺寸、注释、BOM 和标题栏。
 
-## 第三版仍不支持
+## 第四版仍不支持
 
 - 单件：工程图标注、修改已有文档、异型孔向导、抽壳、倒角、放样、扫描、曲面、钣金、焊件、仿真、CAM、任意方向轴旋转，以及在已有模型实体面上画草图。第二版新增的是**自定义绝对基准面**，不是“点一个模型面就在上面画草图”。
-- 装配体：只做顶层已有 `.SLDPRT` 的插入，加 `coincident`/`concentric`/`distance` 基础配合；不做子装配、柔性组件、BOM、爆炸视图、干涉检查、运动/接触、正式工程图，也不根据装配图新建零件。
+- 装配体：只做顶层已有 `.SLDPRT` 的插入，加 `coincident`/`concentric`/`distance` 基础配合；不做子装配、柔性组件、BOM、爆炸视图、干涉检查、运动/接触；装配体建模流程不自动出图，也不根据装配图新建零件。
+- 工程图：一页、一个装配体；视图/尺寸/注释按图纸坐标放置；不做多页、子装配、自动排列视图、自动加模型尺寸或手动拖拽后的持久化布局。配合文字目前是普通注释，不带引线；BOM 名称/材料/空列是单元格覆盖。
 
 ## 建模后检查
 

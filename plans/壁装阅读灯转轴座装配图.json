@@ -1,0 +1,225 @@
+{
+  "schema": 1,
+  "type": "drawing",
+  "name": "壁装阅读灯转轴座装配图",
+  "units": "mm",
+  "summary": "按 J-5 和老师模板要求，为已有的壁装阅读灯转轴座装配体生成 A3 第一角装配工程图：A-A 剖视、安装面视图、俯视图、BOM、零件序号、尺寸、技术要求、标题栏，并导出 PDF 和 DWG。",
+  "assumptions": [
+    "源装配体只读；本方案只新建工程图文档。",
+    "J-5 是出图样例；标题栏按 J-5 的字段和版式，图号 J-00，名称“壁装阅读灯转轴座”，比例 1:1。",
+    "质量按当前模型实际值填写；BOM 的代号、单重、总重列按 J-5 留空。",
+    "尺寸和配合文字按 J-5；尺寸为图纸上的非关联尺寸，配合文字为普通注释。"
+  ],
+  "source": "models/壁装阅读灯转轴座装配/壁装阅读灯转轴座装配.SLDASM",
+  "template": "solidworks-plugin/templates/GB_A3_GB_工程图.drwdot",
+  "views": [
+    {
+      "id": "top",
+      "orientation": "*Top",
+      "label": "",
+      "position": [100, 80]
+    },
+    {
+      "id": "install",
+      "orientation": "*Left",
+      "label": "安装面视图",
+      "position": [310, 210]
+    }
+  ],
+  "sections": [
+    {
+      "id": "section",
+      "parent": "top",
+      "label": "A",
+      "position": [100, 210],
+      "sectionLine": [20, 80, 180, 80]
+    }
+  ],
+  "dimensions": [
+    {
+      "kind": "linear",
+      "p0": [43, 252],
+      "p1": [139, 252],
+      "p3": [43, 246],
+      "p4": [139, 246],
+      "textPoint": [91, 255],
+      "value": 96,
+      "angle": 0,
+      "textHeight": 3.5
+    },
+    {
+      "kind": "linear",
+      "p0": [35, 174],
+      "p1": [35, 246],
+      "p3": [43, 174],
+      "p4": [43, 246],
+      "textPoint": [29, 210],
+      "value": 72,
+      "angle": 90,
+      "textHeight": 3.5
+    },
+    {
+      "kind": "linear",
+      "p0": [147, 234],
+      "p1": [147, 256],
+      "p3": [139, 234],
+      "p4": [139, 256],
+      "textPoint": [152, 245],
+      "value": 22,
+      "angle": 90,
+      "textHeight": 3.5
+    },
+    {
+      "kind": "linear",
+      "p0": [35, 48],
+      "p1": [35, 112],
+      "p3": [43, 48],
+      "p4": [43, 112],
+      "textPoint": [29, 80],
+      "value": 64,
+      "angle": 90,
+      "textHeight": 3.5
+    },
+    {
+      "kind": "linear",
+      "p0": [43, 40],
+      "p1": [157, 40],
+      "p3": [43, 80],
+      "p4": [157, 80],
+      "textPoint": [100, 36],
+      "value": 114,
+      "angle": 0,
+      "textHeight": 3.5
+    },
+    {
+      "kind": "diameter",
+      "center": [139, 80],
+      "radius": 18,
+      "textPoint": [160, 92],
+      "value": 36,
+      "textHeight": 3.5
+    },
+    {
+      "kind": "linear",
+      "p0": [287, 160],
+      "p1": [333, 160],
+      "p3": [287, 210],
+      "p4": [333, 210],
+      "textPoint": [310, 155],
+      "value": 46,
+      "angle": 0,
+      "textHeight": 3.5
+    },
+    {
+      "kind": "linear",
+      "p0": [350, 174],
+      "p1": [350, 210],
+      "p3": [342, 174],
+      "p4": [342, 210],
+      "textPoint": [355, 192],
+      "value": 36,
+      "angle": 90,
+      "textHeight": 3.5
+    },
+    {
+      "kind": "diameter",
+      "center": [287, 210],
+      "radius": 3.5,
+      "textPoint": [258, 232],
+      "value": 7,
+      "text": "2×Ø7",
+      "textHeight": 3.5
+    }
+  ],
+  "notes": [
+    {
+      "text": "技术要求",
+      "point": [250, 172],
+      "height": 5
+    },
+    {
+      "text": "1. 翻边轴套自上装入座孔，翻边与座顶贴合。",
+      "point": [236, 162],
+      "height": 3.5
+    },
+    {
+      "text": "2. 插轴肩贴合翻边，轴下端离座底2，转动应灵活。",
+      "point": [236, 154],
+      "height": 3.5
+    },
+    {
+      "text": "安装面视图",
+      "point": [310, 258],
+      "height": 5
+    },
+    {
+      "text": "Ø22H7/k6",
+      "point": [185, 238],
+      "height": 3.5,
+      "font": "Arial"
+    },
+    {
+      "text": "Ø14H7/g6",
+      "point": [185, 228],
+      "height": 3.5,
+      "font": "Arial"
+    }
+  ],
+  "bom": {
+    "view": "top",
+    "tableTemplate": "solidworks-plugin/templates/GB_BOM_GB.sldbomtbt",
+    "position": [225, 130],
+    "rows": [
+      {
+        "code": " ",
+        "name": "灯臂插轴",
+        "material": "1060 铝合金",
+        "unitMass": " ",
+        "totalMass": " ",
+        "remark": ""
+      },
+      {
+        "code": " ",
+        "name": "翻边轴套",
+        "material": "1060 铝合金",
+        "unitMass": " ",
+        "totalMass": " ",
+        "remark": ""
+      },
+      {
+        "code": " ",
+        "name": "悬臂座",
+        "material": "1060 铝合金",
+        "unitMass": " ",
+        "totalMass": " ",
+        "remark": ""
+      }
+    ]
+  },
+  "balloons": {
+    "view": "section"
+  },
+  "titleBlock": {
+    "name": "壁装阅读灯转轴座",
+    "drawingNumber": "J-00",
+    "mass": 0.308,
+    "scale": "1:1",
+    "unitName": "（单位名称）",
+    "sheetCount": "1"
+  },
+  "projectionSymbol": {
+    "center": [390, 9]
+  },
+  "checks": {
+    "viewCount": 3,
+    "sectionCount": 1,
+    "bomRows": 3,
+    "balloonCount": 3,
+    "dimensionCount": 9,
+    "noteCount": 6
+  },
+  "outputs": {
+    "formats": ["pdf", "dwg"],
+    "overwrite": false
+  }
+}

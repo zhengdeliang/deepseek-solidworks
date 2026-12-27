@@ -15,6 +15,7 @@ import {
 const RECIPE_DOC = path.join(packageRoot, 'docs', 'RECIPE.md');
 const DEFAULTS = {
   outputRoot: 'models',
+  drawingOutputRoot: 'drawings',
   solidworksExecutable: null,
   partTemplate: null,
   drawingTemplate: null,
@@ -108,6 +109,10 @@ export function apply(ctx, config = {}) {
       path.normalize(cfg.outputRoot).startsWith('..')) {
     throw new Error('SolidWorks 插件配置 outputRoot 必须是工作区内的相对目录');
   }
+  if (typeof cfg.drawingOutputRoot !== 'string' || path.isAbsolute(cfg.drawingOutputRoot) ||
+      path.normalize(cfg.drawingOutputRoot).startsWith('..')) {
+    throw new Error('SolidWorks 插件配置 drawingOutputRoot 必须是工作区内的相对目录');
+  }
   const logger = {
     debug(message) {
       if (message === undefined || message === null) return;
@@ -157,18 +162,21 @@ export function apply(ctx, config = {}) {
   }
 
   function outputPaths(cwd, name, formats, kind = 'part') {
-    const targetDir = path.join(cwd, cfg.outputRoot, name);
+    const root = kind === 'drawing' ? cfg.drawingOutputRoot : cfg.outputRoot;
+    const targetDir = path.join(cwd, root, name);
     if (!inside(cwd, targetDir)) {
       throw new Error('输出目录必须位于当前会话工作区内。');
     }
     const wanted = new Set(formats || []);
     const assembly = kind === 'assembly';
+    const drawing = kind === 'drawing';
     return {
       targetDir,
-      native: path.join(targetDir, `${name}.${assembly ? 'SLDASM' : 'SLDPRT'}`),
+      native: path.join(targetDir, `${name}.${drawing ? 'SLDDRW' : assembly ? 'SLDASM' : 'SLDPRT'}`),
       step: wanted.has('step') ? path.join(targetDir, `${name}.step`) : null,
       stl: wanted.has('stl') ? path.join(targetDir, `${name}.stl`) : null,
       pdf: wanted.has('pdf') ? path.join(targetDir, `${name}.pdf`) : null,
+      dwg: wanted.has('dwg') ? path.join(targetDir, `${name}.dwg`) : null,
       png: path.join(targetDir, `${name}.png`),
     };
   }
@@ -200,7 +208,7 @@ export function apply(ctx, config = {}) {
   const planTool = {
     name: 'sw_plan',
     host: 'independent',
-    description: `准备在 SolidWorks 2021–2023 中新建零件或装配体时使用。先用文件工具把建模方案写成当前工作区里的 JSON 配方，再调用本工具校验并请用户确认；只有用户确认后才会返回 plan_id，后续 sw_build 只能执行这份已确认的配方。建模配方格式和坐标约定必须阅读 ${RECIPE_DOC}。单件配方的 type 缺省或为 part；第三版新增 type 为 assembly 的装配配方，只插入工作区内已有的 .SLDPRT，不新建或修改零件，并按 components/mates 做重合、同轴、距离等基础配合。装配配方可先用 sw_inspect_part 只读检查零件，得到参考平面、圆边和平面候选。零件和装配体名没有特殊要求时默认使用中文，例如「健身车脚踏曲柄」「健身车脚踏曲柄装配」；每个特征、组件和配合必须带 label 作为 SolidWorks 特征树显示名，没有特殊要求时也用中文，内部 id 用英文做引用。第二版的自定义基准面（planes 的 origin、u、v，法向 u×v）继续保留，仍不支持在已有模型面上画草图。不要用英文别名或拼音替代显示名；用户明确指定名称时再按用户的。本工具不启动 SolidWorks、不创建文档。开始前可先用 sw_status 检查环境。`,
+    description: `准备在 SolidWorks 2021–2023 中新建零件、装配体或工程图时使用。先用文件工具把方案写成当前工作区里的 JSON 配方，再调用本工具校验并请用户确认；只有用户确认后才会返回 plan_id，后续 sw_build 只能执行这份已确认的配方。配方格式和坐标约定必须阅读 ${RECIPE_DOC}。type 为 part 时新建单件；type 为 assembly 时只插入工作区内已有的 .SLDPRT，按 components/mates 做重合、同轴、距离等基础配合；第四版 type 为 drawing 时为已有 .SLDASM 新建 A3 工程图，按 views/sections/dimensions/notes/bom/balloons/titleBlock 生成，使用 templates 下的 .drwdot 和 .sldbomtbt。装配配方可先用 sw_inspect_part 只读检查零件，得到参考平面、圆边和平面候选。零件、装配体、工程图名没有特殊要求时默认使用中文，例如「健身车脚踏曲柄」「健身车脚踏曲柄装配」「壁装阅读灯转轴座装配图」；每个特征、组件、配合和工程图对象必须带 label 或 id，没有特殊要求时也用中文显示名，内部 id 用英文做引用。第二版的自定义基准面（planes 的 origin、u、v，法向 u×v）继续保留，仍不支持在已有模型面上画草图。不要用英文别名或拼音替代显示名；用户明确指定名称时再按用户的。本工具不启动 SolidWorks、不创建文档。开始前可先用 sw_status 检查环境。`,
     parameters: planArgs,
     output: { schema: outputSchema, render: renderValue },
     isConcurrencySafe: () => false,
@@ -220,13 +228,14 @@ export function apply(ctx, config = {}) {
       }
       let parsed;
       try {
-        parsed = parseRecipeText(text, { rawText: text, outputRoot: cfg.outputRoot });
+        parsed = parseRecipeText(text, { rawText: text, outputRoot: cfg.outputRoot, drawingOutputRoot: cfg.drawingOutputRoot });
       } catch (error) {
         if (error instanceof RecipeError) throw error;
         throw new Error(`配方处理失败：${error.message}`);
       }
       const { recipe, normalized, summary, recipeHash } = parsed;
       const componentPaths = new Map();
+      const drawingPaths = {};
       if (normalized.kind === 'assembly') {
         for (const component of normalized.components) {
           const componentPath = resolveInside(cwd, component.file, `组件「${component.label}」的 file`);
@@ -241,6 +250,24 @@ export function apply(ctx, config = {}) {
           componentPaths.set(component.id, componentPath);
         }
       }
+      if (normalized.kind === 'drawing') {
+        const sourcePath = resolveInside(cwd, normalized.source, 'source');
+        const templatePath = resolveInside(cwd, normalized.template, 'template');
+        const bomTemplatePath = resolveInside(cwd, normalized.bom.tableTemplate, 'bom.tableTemplate');
+        for (const [label, filePath, pattern] of [
+          ['源装配体', sourcePath, /\.sldasm$/i],
+          ['工程图模板', templatePath, /\.drwdot$/i],
+          ['BOM 模板', bomTemplatePath, /\.sldbomtbt$/i],
+        ]) {
+          let stat;
+          try { stat = fs.statSync(filePath); } catch { throw new Error(`${label}文件不存在：${path.relative(cwd, filePath)}`); }
+          if (!stat.isFile()) throw new Error(`${label}不是文件：${path.relative(cwd, filePath)}`);
+          if (!pattern.test(filePath)) throw new Error(`${label}扩展名不对：${path.relative(cwd, filePath)}`);
+        }
+        drawingPaths.sourcePath = sourcePath;
+        drawingPaths.templatePath = templatePath;
+        drawingPaths.bomTemplatePath = bomTemplatePath;
+      }
       const paths = outputPaths(cwd, recipe.name, normalized.outputs.formats, normalized.kind);
       const existing = existingOutputs(paths);
       if (existing.length > 0 && !normalized.outputs.overwrite) {
@@ -249,17 +276,21 @@ export function apply(ctx, config = {}) {
       }
       const question = {
         id: 'sw_plan_approval',
-        header: normalized.kind === 'assembly' ? '确认装配' : '确认建模',
+        header: normalized.kind === 'assembly' ? '确认装配' : normalized.kind === 'drawing' ? '确认出图' : '确认建模',
         question: normalized.kind === 'assembly'
           ? `在 SolidWorks 里新建「${recipe.name}」并按这份方案装配吗？`
-          : `在 SolidWorks 里新建「${recipe.name}」并按这份方案建模吗？`,
+          : normalized.kind === 'drawing'
+            ? `在 SolidWorks 里为已有装配体新建「${recipe.name}」工程图并按这份方案出图吗？`
+            : `在 SolidWorks 里新建「${recipe.name}」并按这份方案建模吗？`,
         detail: summary,
         options: [
           {
             label: '批准执行',
             description: normalized.kind === 'assembly'
               ? '只新建这个装配体并执行下面这份装配方案。'
-              : '只新建这个零件并执行下面这份方案。',
+              : normalized.kind === 'drawing'
+                ? '只为已有装配体新建工程图；不新建或修改零件。'
+                : '只新建这个零件并执行下面这份方案。',
           },
           { label: '不批准', description: '不创建或修改任何 SolidWorks 文档。' },
         ],
@@ -308,6 +339,7 @@ export function apply(ctx, config = {}) {
         paths,
         kind: normalized.kind,
         componentPaths,
+        drawingPaths,
         status: 'approved',
         createdAt: now,
         approvedAt: now,
@@ -342,7 +374,7 @@ export function apply(ctx, config = {}) {
   const buildTool = {
     name: 'sw_build',
     host: 'independent',
-    description: '执行 sw_plan 已获用户批准的那份方案：单件配方新建一个 SolidWorks 零件并逐个添加特征；装配配方新建一个装配体，插入已确认的已有零件，按顺序添加基础配合，然后检查组件数、配合数和包围盒。只执行方案里原样的内容，不会修改已有零件。一个时刻只允许一个建模任务。检查不通过时不会允许导出。',
+    description: '执行 sw_plan 已获用户批准的那份方案：单件配方新建一个 SolidWorks 零件并逐个添加特征；装配配方新建一个装配体，插入已确认的已有零件，按顺序添加基础配合，然后检查组件数、配合数和包围盒；工程图配方为已有装配体新建工程图，插视图/剖面/尺寸/注释/BOM/序号并填标题栏，检查数量。只执行方案里原样的内容，不修改已有零件或装配体。一个时刻只允许一个建模任务。检查不通过时不会允许导出。',
     parameters: planIdArgs,
     output: { schema: outputSchema, render: renderValue },
     isConcurrencySafe: () => false,
@@ -367,7 +399,80 @@ export function apply(ctx, config = {}) {
       try {
         const kind = plan.normalized.kind;
         let start;
-        if (kind === 'assembly') {
+        if (kind === 'drawing') {
+          start = await helper.request('begin_drawing', {
+            buildId,
+            name: plan.recipe.name,
+            sourcePath: plan.drawingPaths.sourcePath,
+            drawingTemplate: plan.drawingPaths.templatePath,
+            checkpointDir,
+            stagingDir,
+            solidworksExecutable: cfg.solidworksExecutable,
+          }, { timeoutMs: 360000 });
+          plan.build = { id: buildId, title: start.title, buildDir, kind };
+          for (const view of plan.normalized.views) {
+            if (exec.signal?.aborted) throw new Error('出图已被取消。');
+            await helper.request('add_drawing_view', {
+              buildId,
+              id: view.id,
+              orientation: view.orientation,
+              label: view.label || '',
+              position: view.position,
+            }, { timeoutMs: 180000 });
+          }
+          for (const section of plan.normalized.sections) {
+            if (exec.signal?.aborted) throw new Error('出图已被取消。');
+            await helper.request('add_drawing_section', {
+              buildId,
+              id: section.id,
+              parent: section.parent,
+              label: section.label,
+              position: section.position,
+              sectionLine: section.sectionLine,
+            }, { timeoutMs: 180000 });
+          }
+          if (plan.normalized.dimensions.length > 0) {
+            await helper.request('add_drawing_dimensions', {
+              buildId,
+              view: plan.normalized.views[0]?.id,
+              items: plan.normalized.dimensions,
+            }, { timeoutMs: 240000 });
+          }
+          if (plan.normalized.notes.length > 0) {
+            await helper.request('add_drawing_notes', {
+              buildId,
+              items: plan.normalized.notes,
+            }, { timeoutMs: 120000 });
+          }
+          await helper.request('insert_drawing_bom', {
+            buildId,
+            view: plan.normalized.bom.view,
+            tableTemplate: plan.drawingPaths.bomTemplatePath,
+            position: plan.normalized.bom.position,
+          }, { timeoutMs: 180000 });
+          await helper.request('add_drawing_balloons', {
+            buildId,
+            view: plan.normalized.balloons.view,
+          }, { timeoutMs: 180000 });
+          if (plan.normalized.titleBlock) {
+            await helper.request('edit_drawing_title_block', {
+              buildId,
+              ...plan.normalized.titleBlock,
+            }, { timeoutMs: 120000 });
+          }
+          if (plan.normalized.bom.rows.length > 0) {
+            await helper.request('set_drawing_bom_data', {
+              buildId,
+              rows: plan.normalized.bom.rows,
+            }, { timeoutMs: 60000 });
+          }
+          if (plan.normalized.projectionSymbol) {
+            await helper.request('add_drawing_projection_symbol', {
+              buildId,
+              center: plan.normalized.projectionSymbol.center,
+            }, { timeoutMs: 120000 });
+          }
+        } else if (kind === 'assembly') {
           const componentDir = path.join(plan.paths.targetDir, 'components');
           fs.mkdirSync(componentDir, { recursive: true });
           const components = plan.normalized.components.map((component) => {
@@ -446,6 +551,8 @@ export function apply(ctx, config = {}) {
         if (kind === 'assembly') {
           plan.componentSummary = finish.components;
           plan.mateSummary = finish.mates;
+        } else if (kind === 'drawing') {
+          plan.drawingSummary = finish.views;
         } else {
           plan.featureSummary = finish.features;
         }
@@ -459,7 +566,9 @@ export function apply(ctx, config = {}) {
             status: 'check_failed',
             message: kind === 'assembly'
               ? '装配体建出来了，但没有通过方案里的检查。没有保存最终文件。'
-              : '零件建出来了，但没有通过方案里的检查。没有保存最终文件。',
+              : kind === 'drawing'
+                ? '工程图建出来了，但没有通过方案里的检查。没有保存最终文件。'
+                : '零件建出来了，但没有通过方案里的检查。没有保存最终文件。',
             metrics: finish.metrics,
             checks,
             last_checkpoint: plan.lastCheckpoint,
@@ -475,7 +584,9 @@ export function apply(ctx, config = {}) {
           status: 'built',
           message: kind === 'assembly'
             ? '装配体建模完成并通过检查。可以调用 sw_export 保存和导出。'
-            : '零件建模完成并通过检查。可以调用 sw_export 保存和导出。',
+            : kind === 'drawing'
+              ? '工程图完成并通过检查。可以调用 sw_export 保存和导出。'
+              : '零件建模完成并通过检查。可以调用 sw_export 保存和导出。',
           metrics: finish.metrics,
           checks,
           last_checkpoint: plan.lastCheckpoint,
@@ -498,7 +609,7 @@ export function apply(ctx, config = {}) {
   const inspectTool = {
     name: 'sw_inspect',
     host: 'independent',
-    description: '只读查看 sw_build 建出的 SolidWorks 零件或装配体：零件返回特征树、特征错误、单位、包围盒、体积、实体数量和草图约束状态；装配体返回组件、配合、配合错误、包围盒和特征树。不会保存或导出文件。',
+    description: '只读查看 sw_build 建出的 SolidWorks 零件、装配体或工程图：零件返回特征树、特征错误、单位、包围盒、体积、实体数量和草图约束状态；装配体返回组件、配合、配合错误、包围盒和特征树；工程图返回视图、剖面、BOM/序号/尺寸/注释数量。不会保存或导出文件。',
     parameters: planIdArgs,
     output: { schema: outputSchema, render: renderValue },
     isConcurrencySafe: () => false,
@@ -507,7 +618,7 @@ export function apply(ctx, config = {}) {
       requireTool(exec, 'sw_inspect');
       const plan = getPlan(args?.plan_id, exec);
       if (plan.status === 'approved' || plan.status === 'building' || !plan.build) {
-        throw new Error('这个方案还没有建出可查看的零件。');
+        throw new Error('这个方案还没有建出可查看的模型或工程图。');
       }
       const result = await getBridge().request('inspect', { buildId: plan.id }, { timeoutMs: 60000 });
       if (result.tree && result.tree.length > 120) {
@@ -562,7 +673,7 @@ export function apply(ctx, config = {}) {
   const exportTool = {
     name: 'sw_export',
     host: 'independent',
-    description: '按 sw_plan 批准且检查通过的输出设置，保存 .SLDPRT 或 .SLDASM、STEP、STL、PDF 预览和 PNG 截图；v3 装配体只导出 .SLDASM、STEP 和 PNG。目标文件已存在且方案不允许覆盖时会被拒绝。成功后会在对话里显示模型截图。',
+    description: '按 sw_plan 批准且检查通过的输出设置，保存 .SLDPRT 或 .SLDASM、STEP、STL、PDF 预览和 PNG 截图；装配体导出 .SLDASM、STEP 和 PNG；工程图导出 .SLDDRW、PDF、DWG 和 PNG。目标文件已存在且方案不允许覆盖时会被拒绝。成功后会在对话里显示截图。',
     parameters: planIdArgs,
     output: { schema: outputSchema, render: renderValue },
     isConcurrencySafe: () => false,
@@ -591,6 +702,7 @@ export function apply(ctx, config = {}) {
           stepPath: paths.step,
           stlPath: paths.stl,
           pdfPath: paths.pdf,
+          dwgPath: paths.dwg || null,
           pngPath: paths.png,
           drawingTemplate: cfg.drawingTemplate,
           stagingDir: plan.build.buildDir ? path.join(plan.build.buildDir, 'staging') : plan.build.buildDir,

@@ -67,6 +67,15 @@ namespace DshSolidWorks
         public List<ComponentState> Components = new List<ComponentState>();
         public List<MateState> Mates = new List<MateState>();
         public int AppliedMates = 0;
+        public string SourcePath;
+        public string TemplatePath;
+        public List<DrawingViewState> DrawingViews = new List<DrawingViewState>();
+        public int BomRows = 0;
+        public int BalloonCount = 0;
+        public int DimensionCount = 0;
+        public int NoteCount = 0;
+        public BomTableAnnotation BomTable;
+        public IView BomView;
     }
 
     public class ComponentState
@@ -85,6 +94,16 @@ namespace DshSolidWorks
         public IEntity Entity;
         public IFeature Feature;
         public string Kind;
+    }
+
+    public class DrawingViewState
+    {
+        public string Id;
+        public string Label;
+        public string Kind;
+        public string Orientation;
+        public IView View;
+        public double[] PositionMm;
     }
 
     public class MateState
@@ -1587,6 +1606,38 @@ namespace DshSolidWorks
             return list.ToArray();
         }
 
+        private object DrawingViewList(BuildState b)
+        {
+            List<object> list = new List<object>();
+            foreach (DrawingViewState view in b.DrawingViews)
+            {
+                Dictionary<string, object> item = new Dictionary<string, object>();
+                item["id"] = view.Id;
+                item["label"] = view.Label;
+                item["kind"] = view.Kind;
+                item["orientation"] = view.Orientation;
+                item["position"] = view.PositionMm;
+                try { item["name"] = view.View.Name; } catch { }
+                list.Add(item);
+            }
+            return list.ToArray();
+        }
+
+        private object DrawingMetrics(BuildState b)
+        {
+            IDrawingDoc drawing = b.Doc as IDrawingDoc;
+            Dictionary<string, object> metrics = new Dictionary<string, object>();
+            metrics["viewCount"] = b.DrawingViews.Count;
+            metrics["sectionCount"] = b.DrawingViews.FindAll(v => v.Kind == "section").Count;
+            metrics["sheetCount"] = 0;
+            try { metrics["sheetCount"] = drawing == null ? 0 : drawing.GetSheetCount(); } catch { }
+            metrics["bomRows"] = b.BomRows;
+            metrics["balloonCount"] = b.BalloonCount;
+            metrics["dimensionCount"] = b.DimensionCount;
+            metrics["noteCount"] = b.NoteCount;
+            return metrics;
+        }
+
         private object AssemblyMetrics(BuildState b)
         {
             double[] bbox = new double[] { 0, 0, 0, 0, 0, 0 };
@@ -1982,6 +2033,1282 @@ namespace DshSolidWorks
             result["componentCount"] = b.Components.Count;
             result["mateCount"] = b.Mates.Count;
             return result;
+        }
+
+        public object BeginDrawing(Dictionary<string, object> p)
+        {
+            string buildId = Str(p, "buildId", "");
+            if (buildId == "") throw new BridgeError("BAD_REQUEST", "buildId 不能为空");
+            if (builds.ContainsKey(buildId)) throw new BridgeError("BUILD_EXISTS", "这个工程图批次已经存在。");
+            string sourcePath = Str(p, "sourcePath", null);
+            string templatePath = FindTemplate(true, Str(p, "drawingTemplate", null));
+            if (string.IsNullOrEmpty(sourcePath) || !File.Exists(sourcePath))
+                throw new BridgeError("SOURCE_NOT_FOUND", "找不到工程图源装配体：" + sourcePath);
+            if (string.IsNullOrEmpty(templatePath) || !File.Exists(templatePath))
+                throw new BridgeError("NO_TEMPLATE", "找不到工程图模板。");
+            Connect(Str(p, "solidworksExecutable", null), true);
+            object created = null;
+            try { created = app.NewDocument(templatePath, 0, 0, 0); }
+            catch (Exception ex) { throw new BridgeError("NEW_DRAWING_FAILED", "新建工程图失败：" + ex.Message); }
+            IModelDoc2 doc = created as IModelDoc2;
+            IDrawingDoc drawing = doc as IDrawingDoc;
+            if (doc == null || drawing == null) throw new BridgeError("NEW_DRAWING_FAILED", "SolidWorks 没有创建出工程图。");
+            try { doc.SetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swUnitSystem, (int)swUnitSystem_e.swUnitSystem_MMGS); }
+            catch (Exception ex) { Log("drawing unit setting failed: " + ex.Message); }
+            ApplyTeacherDrawingSettings(doc);
+            BuildState b = new BuildState();
+            b.Id = buildId;
+            b.Kind = "drawing";
+            b.Name = Str(p, "name", "drawing");
+            b.Doc = doc;
+            b.SourcePath = sourcePath;
+            b.TemplatePath = templatePath;
+            b.Title = doc.GetTitle();
+            try { b.CurrentPath = doc.GetPathName(); } catch { }
+            b.CheckpointDir = Str(p, "checkpointDir", null);
+            b.StagingDir = Str(p, "stagingDir", null);
+            Activate(b);
+            builds[buildId] = b;
+            return new Dictionary<string, object>
+            {
+                { "buildId", buildId },
+                { "kind", "drawing" },
+                { "title", b.Title },
+                { "name", b.Name },
+                { "sourcePath", sourcePath },
+                { "template", templatePath }
+            };
+        }
+
+        public object CreateDrawingTemplate(Dictionary<string, object> p)
+        {
+            string sourceTemplate = Str(p, "sourceTemplate", null);
+            string outputTemplate = Str(p, "outputTemplate", null);
+            if (string.IsNullOrEmpty(sourceTemplate) || !File.Exists(sourceTemplate))
+                throw new BridgeError("NO_TEMPLATE", "找不到源工程图模板：" + sourceTemplate);
+            if (string.IsNullOrEmpty(outputTemplate))
+                throw new BridgeError("BAD_REQUEST", "缺少 outputTemplate");
+            Connect(Str(p, "solidworksExecutable", null), true);
+            object created = null;
+            try { created = app.NewDocument(sourceTemplate, 0, 0, 0); }
+            catch (Exception ex) { throw new BridgeError("TEMPLATE_FAILED", "从模板新建图纸失败：" + ex.Message); }
+            IModelDoc2 doc = created as IModelDoc2;
+            if (doc == null) throw new BridgeError("TEMPLATE_FAILED", "SolidWorks 没有创建出图纸。");
+            try
+            {
+                ApplyTeacherDrawingSettings(doc);
+                Directory.CreateDirectory(Path.GetDirectoryName(outputTemplate));
+                int errors = 0, warnings = 0;
+                bool saved = ((IModelDocExtension)doc.Extension).SaveAs3(outputTemplate, 0,
+                    (int)swSaveAsOptions_e.swSaveAsOptions_Silent, null, null, ref errors, ref warnings);
+                if (!saved) throw new BridgeError("TEMPLATE_FAILED", "保存模板失败（错误 " + errors + "，警告 " + warnings + "）。");
+            }
+            finally { try { app.CloseDoc(doc.GetTitle()); } catch { } }
+            return new Dictionary<string, object>
+            {
+                { "sourceTemplate", sourceTemplate },
+                { "outputTemplate", outputTemplate }
+            };
+        }
+
+        private void ApplyTeacherDrawingSettings(IModelDoc2 doc)
+        {
+            try { doc.SetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swDrawingProjectionType, (int)swDrawingProjectionType_e.swDrawing1stAngleProjection); } catch { }
+            try { doc.SetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swDetailingDimensionStandard, (int)swDetailingStandard_e.swDetailingStandardGB); } catch { }
+            try { doc.SetUserPreferenceStringValue((int)swUserPreferenceStringValue_e.swDetailingDimensionStandardName, "GB"); } catch { }
+            ApplyDrawingTextFormat(doc, swUserPreferenceTextFormat_e.swDetailingNoteTextFormat, "汉仪长仿宋体", 3.5);
+            ApplyDrawingTextFormat(doc, swUserPreferenceTextFormat_e.swDetailingAnnotationTextFormat, "汉仪长仿宋体", 3.5);
+            ApplyDrawingTextFormat(doc, swUserPreferenceTextFormat_e.swDetailingDimensionTextFormat, "Arial", 3.5);
+            ApplyDrawingTextFormat(doc, swUserPreferenceTextFormat_e.swDetailingBalloonTextFormat, "Arial", 5.0);
+            ApplyDrawingTextFormat(doc, swUserPreferenceTextFormat_e.swDetailingDatumTextFormat, "Arial", 5.0);
+            ApplyDrawingTextFormat(doc, swUserPreferenceTextFormat_e.swDetailingGeometricToleranceTextFormat, "Arial", 5.0);
+            ApplyDrawingTextFormat(doc, swUserPreferenceTextFormat_e.swDetailingSurfaceFinishTextFormat, "Arial", 2.5);
+            ApplyDrawingTextFormat(doc, swUserPreferenceTextFormat_e.swDetailingViewTextFormat, "Arial", 5.0);
+            ApplyDrawingTextFormat(doc, swUserPreferenceTextFormat_e.swDetailingSectionLabelNameTextFormat, "Arial", 5.0);
+            ApplyDrawingTextFormat(doc, swUserPreferenceTextFormat_e.swDetailingSectionLabelLabelTextFormat, "Arial", 5.0);
+            ApplyDrawingTextFormat(doc, swUserPreferenceTextFormat_e.swDetailingSectionLabelScaleTextFormat, "Arial", 5.0);
+            ApplyDrawingTextFormat(doc, swUserPreferenceTextFormat_e.swDetailingAuxiliaryLabelTextFormat, "Arial", 5.0);
+            ApplyDrawingTextFormat(doc, swUserPreferenceTextFormat_e.swDetailingDetailLabelTextFormat, "Arial", 5.0);
+            try { doc.SetUserPreferenceDoubleValue((int)swUserPreferenceDoubleValue_e.swDetailingNoteFontHeight, 0.0035); } catch { }
+            try { doc.SetUserPreferenceDoubleValue((int)swUserPreferenceDoubleValue_e.swDetailingDimFontHeight, 0.0035); } catch { }
+            try { doc.SetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swDetailingArrowStyleForDimensions, (int)swArrowStyle_e.swCLOSED_ARROWHEAD); } catch { }
+            try { doc.SetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swDetailingLinearDimPrecision, 0); } catch { }
+            try { doc.SetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swDetailingAltLinearDimPrecision, 3); } catch { }
+            try { doc.SetUserPreferenceDoubleValue((int)swUserPreferenceDoubleValue_e.swDetailingWitnessLineGap, 0.0); } catch { }
+            try { doc.SetUserPreferenceDoubleValue((int)swUserPreferenceDoubleValue_e.swDetailingWitnessLineExtension, 0.002); } catch { }
+            try { doc.SetUserPreferenceDoubleValue((int)swUserPreferenceDoubleValue_e.swDetailingCenterlineExtension, 0.005); } catch { }
+            try { doc.SetUserPreferenceDoubleValue((int)swUserPreferenceDoubleValue_e.swDetailingCenterMarkSize, 0.005); } catch { }
+            try { doc.SetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swDetailingBalloonStyle, (int)swBalloonStyle_e.swBS_Underline); } catch { }
+            try { doc.SetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swDetailingBalloonFit, (int)swBalloonFit_e.swBF_2Chars); } catch { }
+            try { doc.SetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swDetailingAutoBalloonLayout, 1); } catch { }
+            try { doc.SetUserPreferenceToggle((int)swUserPreferenceToggle_e.swDetailingBalloonsDisplayWithBentLeader, true); } catch { }
+            try { doc.SetUserPreferenceToggle((int)swUserPreferenceToggle_e.swDetailingNotesDisplayWithBentLeader, true); } catch { }
+            try { doc.SetUserPreferenceToggle((int)swUserPreferenceToggle_e.swDetailingAnnotationUseBentLeaders, true); } catch { }
+        }
+
+        private void ApplyDrawingTextFormat(IModelDoc2 doc, swUserPreferenceTextFormat_e which, string typeface, double heightMm)
+        {
+            try
+            {
+                TextFormat format = doc.GetUserPreferenceTextFormat((int)which) as TextFormat;
+                if (format == null) return;
+                format.TypeFaceName = typeface;
+                format.CharHeight = heightMm / MmPerM;
+                doc.SetUserPreferenceTextFormat((int)which, format);
+            }
+            catch (Exception ex) { Log("drawing text format failed (" + which + "): " + ex.Message); }
+        }
+
+        public object AddDrawingView(Dictionary<string, object> p)
+        {
+            string buildId = Str(p, "buildId", "");
+            BuildState b;
+            if (!builds.TryGetValue(buildId, out b)) throw new BridgeError("NO_BUILD", "找不到工程图批次。");
+            if (b.Kind != "drawing") throw new BridgeError("BAD_REQUEST", "只有工程图批次可以添加工程图视图。");
+            Activate(b);
+            IDrawingDoc drawing = b.Doc as IDrawingDoc;
+            if (drawing == null) throw new BridgeError("NO_DRAWING", "工程图文档不可用。");
+            string id = Str(p, "id", "view_" + b.DrawingViews.Count);
+            string orientation = Str(p, "orientation", "*Top");
+            string label = Str(p, "label", null);
+            double[] position = Point2(Field(p, "position"), "position");
+            View view = null;
+            List<string> attempts = new List<string>();
+            attempts.Add(orientation);
+            if (orientation == "*Top") { attempts.Add("*上视"); attempts.Add("*俯视"); }
+            else if (orientation == "*Front") { attempts.Add("*前视"); attempts.Add("*主视"); }
+            else if (orientation == "*Left") { attempts.Add("*左视"); }
+            else if (orientation == "*Right") { attempts.Add("*右视"); }
+            else if (orientation == "*Back") { attempts.Add("*后视"); }
+            else if (orientation == "*Bottom") { attempts.Add("*下视"); }
+            else if (orientation == "*Isometric") { attempts.Add("*等轴测"); }
+            string usedOrientation = orientation;
+            foreach (string candidateOrientation in attempts)
+            {
+                try
+                {
+                    view = drawing.CreateDrawViewFromModelView3(b.SourcePath, candidateOrientation,
+                        position[0] / MmPerM, position[1] / MmPerM, 0);
+                }
+                catch (Exception ex) { Log("view create failed for " + candidateOrientation + ": " + ex.Message); }
+                if (view != null) { usedOrientation = candidateOrientation; break; }
+            }
+            if (view == null) throw new BridgeError("VIEW_FAILED", "SolidWorks 没有创建出视图 " + id + "（尝试：" + string.Join(",", attempts.ToArray()) + "）。");
+            try { view.UseSheetScale = 1; } catch { }
+            try { view.ScaleDecimal = 1.0; } catch { }
+            if (!string.IsNullOrEmpty(label))
+            {
+                try { view.SetName2(label); } catch (Exception ex) { Log("view rename failed: " + ex.Message); }
+            }
+            DrawingViewState state = new DrawingViewState();
+            state.Id = id;
+            state.Label = label;
+            state.Kind = "base";
+            state.Orientation = usedOrientation;
+            state.View = view;
+            state.PositionMm = position;
+            b.DrawingViews.Add(state);
+            Dictionary<string, object> result = new Dictionary<string, object>();
+            result["id"] = id;
+            result["kind"] = "base";
+            result["orientation"] = usedOrientation;
+            result["label"] = label;
+            result["position"] = position;
+            try { result["name"] = view.Name; } catch { }
+            try
+            {
+                double[] actual = MathArray(view.Position);
+                result["actualPositionMm"] = new object[] { Round(actual[0] * MmPerM, 3), Round(actual[1] * MmPerM, 3) };
+            }
+            catch { }
+            return result;
+        }
+
+        public object AddDrawingSection(Dictionary<string, object> p)
+        {
+            string buildId = Str(p, "buildId", "");
+            BuildState b;
+            if (!builds.TryGetValue(buildId, out b)) throw new BridgeError("NO_BUILD", "找不到工程图批次。");
+            if (b.Kind != "drawing") throw new BridgeError("BAD_REQUEST", "只有工程图批次可以添加剖视图。");
+            Activate(b);
+            IDrawingDoc drawing = b.Doc as IDrawingDoc;
+            if (drawing == null) throw new BridgeError("NO_DRAWING", "工程图文档不可用。");
+            string parentId = Str(p, "parent", null);
+            DrawingViewState parent = null;
+            foreach (DrawingViewState item in b.DrawingViews)
+                if (item.Id == parentId) { parent = item; break; }
+            if (parent == null) throw new BridgeError("VIEW_NOT_FOUND", "找不到剖视图父视图 " + parentId + "。");
+            string id = Str(p, "id", "section_" + b.DrawingViews.Count);
+            string label = Str(p, "label", "A-A");
+            double[] position = Point2(Field(p, "position"), "position");
+            double[] line = Doubles(Field(p, "sectionLine"), "sectionLine");
+            if (line.Length != 4) throw new BridgeError("BAD_REQUEST", "sectionLine 必须是四个数 [x1,y1,x2,y2]。");
+            try
+            {
+                b.Doc.ClearSelection2(true);
+                drawing.ActivateView(parent.View.Name);
+                double parentX = parent.PositionMm[0];
+                double parentY = parent.PositionMm[1];
+                try
+                {
+                    double[] actualParent = MathArray(parent.View.Position);
+                    parentX = actualParent[0] * MmPerM;
+                    parentY = actualParent[1] * MmPerM;
+                }
+                catch { }
+                double viewScale = 1.0;
+                try { viewScale = parent.View.ScaleDecimal; } catch { }
+                if (viewScale <= 0) viewScale = 1.0;
+                b.Doc.SketchManager.InsertSketch(true);
+                SketchSegment segment = b.Doc.SketchManager.CreateLine(
+                    (line[0] - parentX) / viewScale / MmPerM, (line[1] - parentY) / viewScale / MmPerM, 0,
+                    (line[2] - parentX) / viewScale / MmPerM, (line[3] - parentY) / viewScale / MmPerM, 0);
+                b.Doc.SketchManager.InsertSketch(true);
+                if (segment == null) throw new BridgeError("SECTION_FAILED", "没有生成剖切线。");
+                b.Doc.ClearSelection2(true);
+                bool selected = segment.Select4(false, null);
+                if (!selected) throw new BridgeError("SECTION_FAILED", "没有选中剖切线。");
+                View section = drawing.CreateSectionViewAt5(position[0] / MmPerM, position[1] / MmPerM, 0,
+                    label, 0, null, 0);
+                if (section == null) throw new BridgeError("SECTION_FAILED", "SolidWorks 没有生成剖视图。");
+                try { section.UseSheetScale = 1; } catch { }
+                try { section.ScaleDecimal = 1.0; } catch { }
+                DrawingViewState state = new DrawingViewState();
+                state.Id = id;
+                state.Label = label;
+                state.Kind = "section";
+                state.Orientation = "section";
+                state.View = section;
+                state.PositionMm = position;
+                b.DrawingViews.Add(state);
+                return new Dictionary<string, object>
+                {
+                    { "id", id }, { "kind", "section" }, { "label", label }, { "position", position }
+                };
+            }
+            catch (BridgeError) { throw; }
+            catch (Exception ex) { throw new BridgeError("SECTION_FAILED", "创建剖视图 " + id + " 失败：" + ex.Message); }
+        }
+
+        private DrawingViewState RequireDrawingView(BuildState b, string id)
+        {
+            foreach (DrawingViewState view in b.DrawingViews)
+                if (view.Id == id) return view;
+            throw new BridgeError("VIEW_NOT_FOUND", "找不到工程图视图 " + id + "。");
+        }
+
+        public object InsertDrawingBom(Dictionary<string, object> p)
+        {
+            string buildId = Str(p, "buildId", "");
+            BuildState b;
+            if (!builds.TryGetValue(buildId, out b)) throw new BridgeError("NO_BUILD", "找不到工程图批次。");
+            if (b.Kind != "drawing") throw new BridgeError("BAD_REQUEST", "只有工程图批次可以插入 BOM。");
+            Activate(b);
+            IDrawingDoc drawing = b.Doc as IDrawingDoc;
+            if (drawing == null) throw new BridgeError("NO_DRAWING", "工程图文档不可用。");
+            try
+            {
+                ISketchManager sketchManager = b.Doc.SketchManager as ISketchManager;
+                if (sketchManager != null && sketchManager.ActiveSketch != null)
+                    sketchManager.InsertSketch(true);
+            }
+            catch (Exception ex) { Log("closing active sketch before dimensions failed: " + ex.Message); }
+            string viewId = Str(p, "view", null);
+            DrawingViewState view = RequireDrawingView(b, viewId);
+            string template = Str(p, "tableTemplate", null);
+            if (string.IsNullOrEmpty(template) || !File.Exists(template))
+                throw new BridgeError("NO_BOM_TEMPLATE", "找不到 BOM 模板：" + template);
+            double[] position = Point2(Field(p, "position"), "position");
+            try
+            {
+                b.Doc.ClearSelection2(true);
+                drawing.ActivateView(view.View.Name);
+                bool selected = false;
+                try
+                {
+                    selected = b.Doc.Extension.SelectByID2(view.View.Name, "DRAWINGVIEW", 0, 0, 0, false, 0, null, 0);
+                }
+                catch (Exception ex) { Log("BOM view selection failed: " + ex.Message); }
+                if (!selected)
+                {
+                    try { selected = view.View.SelectEntity(null, false); } catch { }
+                }
+                if (!selected) throw new BridgeError("BOM_FAILED", "没有选中工程图视图 " + viewId + "，无法插入 BOM。");
+                BomTableAnnotation table = null;
+                int[] bomTypes = new int[] { (int)swBomType_e.swBomType_PartsOnly, (int)swBomType_e.swBomType_TopLevelOnly };
+                foreach (int bomType in bomTypes)
+                {
+                    try
+                    {
+                        table = view.View.InsertBomTable4(false, position[0] / MmPerM, position[1] / MmPerM,
+                            (int)swBOMConfigurationAnchorType_e.swBOMConfigurationAnchor_TopLeft,
+                            bomType, "", template, false, 0, false);
+                    }
+                    catch (Exception ex) { Log("InsertBomTable4 failed: " + ex.Message); }
+                    if (table != null) break;
+                }
+                if (table == null)
+                {
+                    try
+                    {
+                        table = view.View.InsertBomTable3(false, position[0] / MmPerM, position[1] / MmPerM,
+                            (int)swBOMConfigurationAnchorType_e.swBOMConfigurationAnchor_TopLeft,
+                            (int)swBomType_e.swBomType_PartsOnly, "", template, false);
+                    }
+                    catch (Exception ex) { Log("InsertBomTable3 fallback failed: " + ex.Message); }
+                }
+                if (table == null) throw new BridgeError("BOM_FAILED", "SolidWorks 没有插入 BOM。");
+                b.BomTable = table;
+                b.BomView = view.View;
+                int rowCount = 0, totalRowCount = 0;
+                try
+                {
+                    IBomTable bomTable = view.View.GetBomTable() as IBomTable;
+                    if (bomTable != null)
+                    {
+                        rowCount = bomTable.GetRowCount();
+                        totalRowCount = bomTable.GetTotalRowCount();
+                    }
+                }
+                catch (Exception ex) { Log("BOM row count failed: " + ex.Message); }
+                if (rowCount == 0)
+                {
+                    try
+                    {
+                        for (int i = 0; i < 100; i++)
+                        {
+                            int count = table.GetComponentsCount(i);
+                            if (count <= 0) break;
+                            rowCount = i + 1;
+                        }
+                    }
+                    catch (Exception ex) { Log("BOM row count fallback failed: " + ex.Message); }
+                }
+                List<string> properties = new List<string>();
+                try
+                {
+                    for (int i = 0; i < 20; i++)
+                    {
+                        string prop = table.GetColumnCustomProperty(i);
+                        if (string.IsNullOrEmpty(prop)) break;
+                        properties.Add(prop);
+                    }
+                }
+                catch (Exception ex) { Log("BOM column property inspect failed: " + ex.Message); }
+                b.BomRows = rowCount;
+                return new Dictionary<string, object>
+                {
+                    { "view", viewId },
+                    { "rowCount", rowCount },
+                    { "totalRowCount", totalRowCount },
+                    { "columnProperties", properties.ToArray() },
+                    { "position", position }
+                };
+            }
+            catch (BridgeError) { throw; }
+            catch (Exception ex) { throw new BridgeError("BOM_FAILED", "插入 BOM 失败：" + ex.Message); }
+        }
+
+        public object AddDrawingBalloons(Dictionary<string, object> p)
+        {
+            string buildId = Str(p, "buildId", "");
+            BuildState b;
+            if (!builds.TryGetValue(buildId, out b)) throw new BridgeError("NO_BUILD", "找不到工程图批次。");
+            if (b.Kind != "drawing") throw new BridgeError("BAD_REQUEST", "只有工程图批次可以加零件序号。");
+            Activate(b);
+            IDrawingDoc drawing = b.Doc as IDrawingDoc;
+            if (drawing == null) throw new BridgeError("NO_DRAWING", "工程图文档不可用。");
+            string viewId = Str(p, "view", null);
+            DrawingViewState view = RequireDrawingView(b, viewId);
+            try
+            {
+                b.Doc.ClearSelection2(true);
+                drawing.ActivateView(view.View.Name);
+                bool viewSelected = false;
+                try
+                {
+                    viewSelected = b.Doc.Extension.SelectByID2(view.View.Name, "DRAWINGVIEW", 0, 0, 0, false, 0, null, 0);
+                }
+                catch (Exception ex) { Log("balloon view selection failed: " + ex.Message); }
+                if (!viewSelected)
+                {
+                    try { viewSelected = view.View.SelectEntity(null, false); } catch { }
+                }
+                if (!viewSelected) throw new BridgeError("BALLOON_FAILED", "没有选中工程图视图 " + viewId + "，无法自动标注零件序号。");
+                try { b.Doc.SetUserPreferenceToggle((int)swUserPreferenceToggle_e.swDetailingBalloonsDisplayWithBentLeader, true); } catch { }
+                try { b.Doc.SetUserPreferenceToggle((int)swUserPreferenceToggle_e.swDetailingAnnotationUseBentLeaders, true); } catch { }
+                AutoBalloonOptions options = drawing.CreateAutoBalloonOptions();
+                if (options == null) throw new BridgeError("BALLOON_FAILED", "SolidWorks 没有创建自动气球选项。");
+                options.Style = (int)swBalloonStyle_e.swBS_Underline;
+                options.Size = (int)swBalloonFit_e.swBF_2Chars;
+                options.Layout = (int)swBalloonLayoutType_e.swDetailingBalloonLayout_Square;
+                options.ItemNumberStart = 1;
+                options.ItemNumberIncrement = 1;
+                options.ItemOrder = (int)swBalloonItemNumbersOrder_e.swBalloonItemNumbers_DoNotChangeItemNumbers;
+                options.LeaderAttachmentToFaces = false;
+                object created = drawing.AutoBalloon5(options);
+                int count = 0;
+                object[] items = created as object[];
+                if (items != null) count = items.Length;
+                else if (created != null) count = 1;
+                b.BalloonCount += count;
+                return new Dictionary<string, object>
+                {
+                    { "view", viewId },
+                    { "count", count }
+                };
+            }
+            catch (BridgeError) { throw; }
+            catch (Exception ex) { throw new BridgeError("BALLOON_FAILED", "自动零件序号失败：" + ex.Message); }
+        }
+
+        public object InspectDrawingAux(Dictionary<string, object> p)
+        {
+            string buildId = Str(p, "buildId", "");
+            BuildState b;
+            if (!builds.TryGetValue(buildId, out b)) throw new BridgeError("NO_BUILD", "找不到工程图批次。");
+            Activate(b);
+            IDrawingDoc drawing = b.Doc as IDrawingDoc;
+            if (drawing == null) throw new BridgeError("NO_DRAWING", "工程图文档不可用。");
+            List<object> tables = new List<object>();
+            foreach (DrawingViewState view in b.DrawingViews)
+            {
+                object[] annotations = null;
+                try { annotations = view.View.GetTableAnnotations() as object[]; } catch { }
+                if (annotations == null) continue;
+                foreach (object raw in annotations)
+                {
+                    ITableAnnotation table = raw as ITableAnnotation;
+                    if (table == null) continue;
+                    Dictionary<string, object> info = new Dictionary<string, object>();
+                    info["view"] = view.Id;
+                    info["rowCount"] = table.RowCount;
+                    info["columnCount"] = table.ColumnCount;
+                    List<string> titles = new List<string>();
+                    List<double> widths = new List<double>();
+                    for (int i = 0; i < table.ColumnCount; i++)
+                    {
+                        try { titles.Add(table.GetColumnTitle(i)); } catch { titles.Add(""); }
+                        try { widths.Add(Round(table.GetColumnWidth(i) * MmPerM, 3)); } catch { widths.Add(0); }
+                    }
+                    info["columnTitles"] = titles.ToArray();
+                    info["columnWidthsMm"] = widths.ToArray();
+                    tables.Add(info);
+                }
+            }
+            List<object> notes = new List<object>();
+            try
+            {
+                ISheet sheet = drawing.GetCurrentSheet() as ISheet;
+                if (sheet != null)
+                {
+                    ITitleBlock titleBlock = sheet.TitleBlock as ITitleBlock;
+                    if (titleBlock != null)
+                    {
+                        object[] titleNotes = titleBlock.GetNotes() as object[];
+                        if (titleNotes != null)
+                        {
+                            foreach (object raw in titleNotes)
+                            {
+                                INote note = raw as INote;
+                                if (note == null) continue;
+                                notes.Add(note.GetText());
+                            }
+                        }
+                    }
+                }
+            }
+            catch (Exception ex) { notes.Add("ERROR: " + ex.Message); }
+            if (b.BomTable != null)
+            {
+                try
+                {
+                    ITableAnnotation bomAsTable = b.BomTable as ITableAnnotation;
+                    if (bomAsTable != null)
+                    {
+                        Dictionary<string, object> bomInfo = new Dictionary<string, object>();
+                        bomInfo["rowCount"] = bomAsTable.RowCount;
+                        bomInfo["columnCount"] = bomAsTable.ColumnCount;
+                        List<string> titles = new List<string>();
+                        List<double> widths = new List<double>();
+                        for (int i = 0; i < bomAsTable.ColumnCount; i++)
+                        {
+                            try { titles.Add(bomAsTable.GetColumnTitle(i)); } catch { titles.Add(""); }
+                            try { widths.Add(Round(bomAsTable.GetColumnWidth(i) * MmPerM, 3)); } catch { widths.Add(0); }
+                        }
+                        bomInfo["columnTitles"] = titles.ToArray();
+                        bomInfo["columnWidthsMm"] = widths.ToArray();
+                        tables.Add(bomInfo);
+                    }
+                }
+                catch (Exception ex) { tables.Add("BOM table error: " + ex.Message); }
+            }
+            List<object> blocks = new List<object>();
+            try
+            {
+                object[] definitions = drawing.GetBlockDefinitions() as object[];
+                if (definitions != null)
+                {
+                    foreach (object raw in definitions)
+                    {
+                        IBlockDefinition definition = raw as IBlockDefinition;
+                        if (definition == null) continue;
+                        Dictionary<string, object> info = new Dictionary<string, object>();
+                        info["name"] = definition.Name;
+                        List<string> blockNotes = new List<string>();
+                        object[] notesArray = definition.GetNotes() as object[];
+                        if (notesArray != null)
+                        {
+                            foreach (object n in notesArray)
+                            {
+                                INote note = n as INote;
+                                if (note != null) blockNotes.Add(note.GetText());
+                            }
+                        }
+                        info["notes"] = blockNotes.ToArray();
+                        blocks.Add(info);
+                    }
+                }
+            }
+            catch (Exception ex) { blocks.Add("block inspect error: " + ex.Message); }
+            List<object> annotationList = new List<object>();
+            try
+            {
+                IModelDocExtension ext = b.Doc.Extension as IModelDocExtension;
+                int count = ext == null ? 0 : ext.GetAnnotationCount();
+                for (int i = 0; i < count && i < 200; i++)
+                {
+                    Annotation annotation = ext.IGetAnnotations(i) as Annotation;
+                    if (annotation == null) continue;
+                    Dictionary<string, object> info = new Dictionary<string, object>();
+                    info["index"] = i;
+                    info["type"] = annotation.GetType();
+                    try { info["name"] = annotation.GetName(); } catch { }
+                    object specific = annotation.GetSpecificAnnotation();
+                    INote note = specific as INote;
+                    if (note != null) info["text"] = note.GetText();
+                    annotationList.Add(info);
+                }
+            }
+            catch (Exception ex) { annotationList.Add("annotation inspect error: " + ex.Message); }
+            Dictionary<string, object> result = new Dictionary<string, object>();
+            result["buildId"] = buildId;
+            result["tables"] = tables.ToArray();
+            result["titleBlockNotes"] = notes.ToArray();
+            result["blocks"] = blocks.ToArray();
+            result["annotations"] = annotationList.ToArray();
+            result["metrics"] = DrawingMetrics(b);
+            return result;
+        }
+
+        private void CollectFeatureTree(IFeature feature, int depth, List<object> result)
+        {
+            if (feature == null || depth > 12) return;
+            Dictionary<string, object> item = new Dictionary<string, object>();
+            item["depth"] = depth;
+            item["name"] = feature.Name;
+            item["type"] = feature.GetTypeName2();
+            result.Add(item);
+            IFeature child = feature.GetFirstSubFeature() as IFeature;
+            while (child != null)
+            {
+                CollectFeatureTree(child, depth + 1, result);
+                child = child.GetNextSubFeature() as IFeature;
+            }
+        }
+
+        private void CollectSketchTexts(IFeature feature, int depth, List<object> result)
+        {
+            if (feature == null || depth > 12) return;
+            if (feature.GetTypeName2() == "ProfileFeature")
+            {
+                try
+                {
+                    ISketch sketch = feature.GetSpecificFeature2() as ISketch;
+                    if (sketch != null)
+                    {
+                        object[] textSegments = sketch.GetSketchTextSegments() as object[];
+                        if (textSegments != null)
+                        {
+                            foreach (object raw in textSegments)
+                            {
+                                ISketchText sketchText = raw as ISketchText;
+                                if (sketchText == null) continue;
+                                Dictionary<string, object> info = new Dictionary<string, object>();
+                                info["feature"] = feature.Name;
+                                info["text"] = sketchText.Text;
+                                result.Add(info);
+                            }
+                        }
+                    }
+                }
+                catch (Exception ex) { result.Add("sketch text error " + feature.Name + ": " + ex.Message); }
+            }
+            IFeature child = feature.GetFirstSubFeature() as IFeature;
+            while (child != null)
+            {
+                CollectSketchTexts(child, depth + 1, result);
+                child = child.GetNextSubFeature() as IFeature;
+            }
+        }
+
+        public object InspectSheetFormat(Dictionary<string, object> p)
+        {
+            string buildId = Str(p, "buildId", "");
+            BuildState b;
+            if (!builds.TryGetValue(buildId, out b)) throw new BridgeError("NO_BUILD", "找不到工程图批次。");
+            Activate(b);
+            IDrawingDoc drawing = b.Doc as IDrawingDoc;
+            if (drawing == null) throw new BridgeError("NO_DRAWING", "工程图文档不可用。");
+            List<object> features = new List<object>();
+            List<object> deepFeatures = new List<object>();
+            List<object> editBlocks = new List<object>();
+            List<object> editAnnotations = new List<object>();
+            List<object> sketchTexts = new List<object>();
+            drawing.EditTemplate();
+            try
+            {
+                IFeature first = b.Doc.FirstFeature() as IFeature;
+                int guard = 0;
+                while (first != null && guard < 500)
+                {
+                    Dictionary<string, object> item = new Dictionary<string, object>();
+                    item["name"] = first.Name;
+                    item["type"] = first.GetTypeName2();
+                    if (first.GetTypeName2() == "Note")
+                    {
+                        try
+                        {
+                            INote note = first.GetSpecificFeature2() as INote;
+                            if (note != null) item["text"] = note.GetText();
+                        }
+                        catch (Exception ex) { item["textError"] = ex.Message; }
+                    }
+                    features.Add(item);
+                    first = first.GetNextFeature() as IFeature;
+                    guard++;
+                }
+                IFeature sheetFeature = b.Doc.FirstFeature() as IFeature;
+                while (sheetFeature != null)
+                {
+                    if (sheetFeature.GetTypeName2() == "DrSheet")
+                    {
+                        CollectFeatureTree(sheetFeature, 0, deepFeatures);
+                        CollectSketchTexts(sheetFeature, 0, sketchTexts);
+                        IFeature templateFeature = sheetFeature.GetFirstSubFeature() as IFeature;
+                        while (templateFeature != null)
+                        {
+                            if (templateFeature.GetTypeName2() == "DrTemplate")
+                            {
+                                IFeature sketchFeature = templateFeature.GetFirstSubFeature() as IFeature;
+                                while (sketchFeature != null)
+                                {
+                                    if (sketchFeature.GetTypeName2() == "ProfileFeature")
+                                    {
+                                        try
+                                        {
+                                            object specific = sketchFeature.GetSpecificFeature2();
+                                            ISketch sketch = specific as ISketch;
+                                            if (sketch != null)
+                                            {
+                                                object[] textSegments = sketch.GetSketchTextSegments() as object[];
+                                                if (textSegments != null)
+                                                {
+                                                    foreach (object raw in textSegments)
+                                                    {
+                                                        ISketchText sketchText = raw as ISketchText;
+                                                        if (sketchText == null) continue;
+                                                        Dictionary<string, object> info = new Dictionary<string, object>();
+                                                        info["type"] = "SketchText";
+                                                        info["text"] = sketchText.Text;
+                                                        editAnnotations.Add(info);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        catch (Exception ex) { editAnnotations.Add("template sketch inspect error: " + ex.Message); }
+                                    }
+                                    sketchFeature = sketchFeature.GetNextSubFeature() as IFeature;
+                                }
+                            }
+                            templateFeature = templateFeature.GetNextSubFeature() as IFeature;
+                        }
+                        break;
+                    }
+                    sheetFeature = sheetFeature.GetNextFeature() as IFeature;
+                }
+                try
+                {
+                    object[] definitions = drawing.GetBlockDefinitions() as object[];
+                    if (definitions != null)
+                    {
+                        foreach (object raw in definitions)
+                        {
+                            IBlockDefinition definition = raw as IBlockDefinition;
+                            if (definition == null) continue;
+                            Dictionary<string, object> info = new Dictionary<string, object>();
+                            info["name"] = definition.Name;
+                            List<string> blockNotes = new List<string>();
+                            object[] notesArray = definition.GetNotes() as object[];
+                            if (notesArray != null)
+                            {
+                                foreach (object n in notesArray)
+                                {
+                                    INote note = n as INote;
+                                    if (note != null) blockNotes.Add(note.GetText());
+                                }
+                            }
+                            info["notes"] = blockNotes.ToArray();
+                            editBlocks.Add(info);
+                        }
+                    }
+                }
+                catch (Exception ex) { editBlocks.Add("block inspect error: " + ex.Message); }
+                try
+                {
+                    IModelDocExtension ext = b.Doc.Extension as IModelDocExtension;
+                    int count = ext == null ? 0 : ext.GetAnnotationCount();
+                    for (int i = 0; i < count && i < 300; i++)
+                    {
+                        Annotation annotation = ext.IGetAnnotations(i) as Annotation;
+                        if (annotation == null) continue;
+                        Dictionary<string, object> info = new Dictionary<string, object>();
+                        info["index"] = i;
+                        info["type"] = annotation.GetType();
+                        try { info["name"] = annotation.GetName(); } catch { }
+                        object specific = annotation.GetSpecificAnnotation();
+                        INote note = specific as INote;
+                        if (note != null) info["text"] = note.GetText();
+                        editAnnotations.Add(info);
+                    }
+                }
+                catch (Exception ex) { editAnnotations.Add("annotation inspect error: " + ex.Message); }
+                try
+                {
+                    ISheet editSheet = drawing.GetCurrentSheet() as ISheet;
+                    ITitleBlock titleBlock = editSheet == null ? null : editSheet.TitleBlock as ITitleBlock;
+                    if (titleBlock != null)
+                    {
+                        object[] titleNotes = titleBlock.GetNotes() as object[];
+                        if (titleNotes != null)
+                        {
+                            foreach (object rawNote in titleNotes)
+                            {
+                                INote note = rawNote as INote;
+                                if (note == null) continue;
+                                Dictionary<string, object> info = new Dictionary<string, object>();
+                                info["type"] = "TitleBlockNote";
+                                info["text"] = note.GetText();
+                                editAnnotations.Add(info);
+                            }
+                        }
+                    }
+                }
+                catch (Exception ex) { editAnnotations.Add("title block inspect error: " + ex.Message); }
+                List<object> selection = new List<object>();
+                try
+                {
+                    b.Doc.ClearSelection2(true);
+                    b.Doc.Extension.SelectAll();
+                    ISelectionMgr selectionMgr = b.Doc.SelectionManager as ISelectionMgr;
+                    int selectedCount = selectionMgr == null ? 0 : selectionMgr.GetSelectedObjectCount2(0);
+                    for (int i = 0; i < selectedCount && i < 200; i++)
+                    {
+                        object selected = selectionMgr.GetSelectedObject6(i, 0);
+                        if (selected == null) continue;
+                        Dictionary<string, object> info = new Dictionary<string, object>();
+                        info["index"] = i;
+                        info["objectType"] = selected.GetType().Name;
+                        INote note = selected as INote;
+                        if (note != null)
+                        {
+                            info["text"] = note.GetText();
+                            try
+                            {
+                                object tp = note.GetTextPoint2();
+                                info["textPointRawType"] = tp == null ? "null" : tp.GetType().FullName;
+                                double[] data = null;
+                                try { data = MathArray(tp); } catch { }
+                                if (data == null)
+                                {
+                                    IMathPoint mathPoint = tp as IMathPoint;
+                                    if (mathPoint != null) data = MathArray(mathPoint.ArrayData);
+                                }
+                                if (data != null && data.Length >= 2)
+                                    info["textPointMm"] = new object[] { Round(data[0] * MmPerM, 2), Round(data[1] * MmPerM, 2) };
+                            }
+                            catch (Exception ex) { info["textPointError"] = ex.Message; }
+                            try { info["linked"] = note.PropertyLinkedText; } catch { }
+                            try { info["readOnly"] = note.ReadOnly; } catch { }
+                        }
+                        ITableAnnotation table = selected as ITableAnnotation;
+                        if (table != null)
+                        {
+                            info["rows"] = table.RowCount;
+                            info["columns"] = table.ColumnCount;
+                            info["title"] = table.Title;
+                        }
+                        selection.Add(info);
+                    }
+                    b.Doc.ClearSelection2(true);
+                }
+                catch (Exception ex) { selection.Add("selection inspect error: " + ex.Message); }
+                editAnnotations.Add(new Dictionary<string, object> { { "selection", selection.ToArray() } });
+                try
+                {
+                    ISheet currentSheet = drawing.GetCurrentSheet() as ISheet;
+                    ISketch templateSketch = currentSheet == null ? null : currentSheet.GetTemplateSketch() as ISketch;
+                    if (templateSketch != null)
+                    {
+                        object[] textSegments = templateSketch.GetSketchTextSegments() as object[];
+                        if (textSegments != null)
+                        {
+                            foreach (object raw in textSegments)
+                            {
+                                ISketchText sketchText = raw as ISketchText;
+                                if (sketchText == null) continue;
+                                Dictionary<string, object> info = new Dictionary<string, object>();
+                                info["type"] = "SketchText";
+                                info["text"] = sketchText.Text;
+                                editAnnotations.Add(info);
+                            }
+                        }
+                    }
+                }
+                catch (Exception ex) { editAnnotations.Add("sketch text inspect error: " + ex.Message); }
+            }
+            finally
+            {
+                try { drawing.EditSheet(); } catch { }
+            }
+            Dictionary<string, object> result = new Dictionary<string, object>();
+            result["features"] = features.ToArray();
+            result["subfeatures"] = deepFeatures.ToArray();
+            result["blocks"] = editBlocks.ToArray();
+            result["annotations"] = editAnnotations.ToArray();
+            result["sketchTexts"] = sketchTexts.ToArray();
+            result["tables"] = null;
+            return result;
+        }
+
+        public object EditDrawingTitleBlock(Dictionary<string, object> p)
+        {
+            string buildId = Str(p, "buildId", "");
+            BuildState b;
+            if (!builds.TryGetValue(buildId, out b)) throw new BridgeError("NO_BUILD", "找不到工程图批次。");
+            Activate(b);
+            IDrawingDoc drawing = b.Doc as IDrawingDoc;
+            if (drawing == null) throw new BridgeError("NO_DRAWING", "工程图文档不可用。");
+            string name = Str(p, "name", "壁装阅读灯转轴座");
+            string drawingNumber = Str(p, "drawingNumber", "J-00");
+            double mass = Num(p, "mass", 0.0);
+            string massText = Str(p, "massText", mass > 0 ? mass.ToString("0.000", System.Globalization.CultureInfo.InvariantCulture) : "");
+            string scale = Str(p, "scale", "1:1");
+            string unitName = Str(p, "unitName", "（单位名称）");
+            string sheetCount = Str(p, "sheetCount", "1");
+            List<object> changed = new List<object>();
+            double[] weightPos = null;
+            double[] scalePos = null;
+            double[] codePos = null;
+            double[] namePos = null;
+            bool nameSet = false;
+            bool codeSet = false;
+            drawing.EditTemplate();
+            try
+            {
+                b.Doc.ClearSelection2(true);
+                b.Doc.Extension.SelectAll();
+                ISelectionMgr selectionMgr = b.Doc.SelectionManager as ISelectionMgr;
+                int count = selectionMgr == null ? 0 : selectionMgr.GetSelectedObjectCount2(0);
+                for (int i = 0; i < count; i++)
+                {
+                    INote note = selectionMgr.GetSelectedObject6(i, 0) as INote;
+                    if (note == null) continue;
+                    string text = "";
+                    try { text = note.GetText(); } catch { }
+                    double[] point = note.GetTextPoint2() as double[];
+                    if (text.Contains("（图样名称）"))
+                    {
+                        namePos = point;
+                        try { nameSet = note.SetText(name); } catch { }
+                        if (!nameSet) { try { note.Visible = false; } catch { } }
+                        changed.Add("name");
+                    }
+                    else if (text.StartsWith("（图样代号）"))
+                    {
+                        codePos = point;
+                        try
+                        {
+                            note.PropertyLinkedText = drawingNumber;
+                            codeSet = true;
+                        }
+                        catch (Exception ex) { Log("drawing number unlink failed: " + ex.Message); }
+                        if (!codeSet)
+                        {
+                            try { codeSet = note.SetText(drawingNumber); } catch { }
+                        }
+                        if (!codeSet)
+                        {
+                            try { note.Visible = false; } catch { }
+                        }
+                        changed.Add("drawingNumber");
+                    }
+                    else if (text.Contains("共") && text.Contains("张") && text.Contains("第"))
+                    {
+                        try { note.SetText("共 " + sheetCount + " 张 第 1 张"); } catch { }
+                        changed.Add("sheetCount");
+                    }
+                    else if (text.Trim() == "段落标记")
+                    {
+                        try { note.SetText("阶段标记"); } catch { }
+                        changed.Add("stageLabel");
+                    }
+                    else if (text.Trim() == "重量") { weightPos = point; }
+                    else if (text.Trim() == "比例") { scalePos = point; }
+                    else if (text.Contains("（单位名称）")) { unitName = text; }
+                }
+                b.Doc.ClearSelection2(true);
+            }
+            finally
+            {
+                try { drawing.EditSheet(); } catch { }
+            }
+            if (!nameSet && namePos != null) AddDrawingText(drawing, name, namePos, 5.0);
+            if (codePos != null && !codeSet) AddDrawingText(drawing, drawingNumber, codePos, 5.0);
+            if (namePos != null) AddDrawingText(drawing, unitName, new double[] { 390.0 / MmPerM, 48.0 / MmPerM }, 3.5);
+            if (weightPos != null && !string.IsNullOrEmpty(massText))
+                AddDrawingText(drawing, massText, new double[] { weightPos[0], weightPos[1] - 10.5 / MmPerM }, 3.5);
+            if (scalePos != null)
+                AddDrawingText(drawing, scale, new double[] { scalePos[0], scalePos[1] - 10.5 / MmPerM }, 3.5);
+            try { b.Doc.ForceRebuild3(false); } catch { }
+            return new Dictionary<string, object>
+            {
+                { "changed", changed.ToArray() },
+                { "name", name },
+                { "drawingNumber", drawingNumber },
+                { "mass", massText },
+                { "scale", scale }
+            };
+        }
+
+        private INote AddSheetNote(BuildState b, string text, double[] pointMeters)
+        {
+            if (string.IsNullOrEmpty(text) || pointMeters == null) return null;
+            INote note = null;
+            try { note = b.Doc.InsertNote(text) as INote; } catch { return null; }
+            if (note == null) return null;
+            try { note.SetTextPoint(pointMeters[0], pointMeters[1], 0); } catch { }
+            return note;
+        }
+
+        private INote AddDrawingText(IDrawingDoc drawing, string text, double[] pointMeters, double heightMm)
+        {
+            if (drawing == null || string.IsNullOrEmpty(text) || pointMeters == null) return null;
+            try
+            {
+                return drawing.CreateText2(text, pointMeters[0], pointMeters[1], 0, heightMm / MmPerM, 0) as INote;
+            }
+            catch { return null; }
+        }
+
+        public object SetDrawingBomData(Dictionary<string, object> p)
+        {
+            string buildId = Str(p, "buildId", "");
+            BuildState b;
+            if (!builds.TryGetValue(buildId, out b)) throw new BridgeError("NO_BUILD", "找不到工程图批次。");
+            if (b.Kind != "drawing") throw new BridgeError("BAD_REQUEST", "只有工程图批次可以编辑 BOM。");
+            Activate(b);
+            ITableAnnotation table = b.BomTable as ITableAnnotation;
+            if (table == null) throw new BridgeError("NO_BOM", "还没有可编辑的 BOM 表。");
+            object[] rows = Field(p, "rows") == null ? new object[0] : AsArray(Field(p, "rows"), "rows");
+            List<object> results = new List<object>();
+            for (int i = 0; i < rows.Length; i++)
+            {
+                Dictionary<string, object> row = Dict(rows[i], "rows[" + i + "]");
+                Dictionary<string, object> status = new Dictionary<string, object>();
+                status["row"] = i;
+                foreach (string[] definition in new string[][]
+                {
+                    new string[] { "code", "1" },
+                    new string[] { "name", "2" },
+                    new string[] { "material", "4" },
+                    new string[] { "unitMass", "5" },
+                    new string[] { "totalMass", "6" },
+                    new string[] { "remark", "7" }
+                })
+                {
+                    if (Field(row, definition[0]) == null) continue;
+                    int column = int.Parse(definition[1]);
+                    string value = Convert.ToString(Field(row, definition[0]));
+                    try
+                    {
+                        table.set_Text(i, column, value);
+                        status[definition[0]] = value;
+                    }
+                    catch (Exception ex) { status[definition[0]] = "ERROR: " + ex.Message; }
+                }
+                results.Add(status);
+            }
+            return new Dictionary<string, object>
+            {
+                { "rows", results.ToArray() },
+                { "tableRowCount", table.RowCount }
+            };
+        }
+
+        public object InsertDrawingDimensions(Dictionary<string, object> p)
+        {
+            string buildId = Str(p, "buildId", "");
+            BuildState b;
+            if (!builds.TryGetValue(buildId, out b)) throw new BridgeError("NO_BUILD", "找不到工程图批次。");
+            if (b.Kind != "drawing") throw new BridgeError("BAD_REQUEST", "只有工程图批次可以插入模型尺寸。");
+            Activate(b);
+            IDrawingDoc drawing = b.Doc as IDrawingDoc;
+            if (drawing == null) throw new BridgeError("NO_DRAWING", "工程图文档不可用。");
+            string viewId = Str(p, "view", null);
+            DrawingViewState view = RequireDrawingView(b, viewId);
+            b.Doc.ClearSelection2(true);
+            drawing.ActivateView(view.View.Name);
+            bool selected = false;
+            try { selected = b.Doc.Extension.SelectByID2(view.View.Name, "DRAWINGVIEW", 0, 0, 0, false, 0, null, 0); } catch { }
+            int before = 0;
+            try { before = view.View.GetDisplayDimensionCount(); } catch { }
+            object inserted = null;
+            bool fallbackUsed = false;
+            try { inserted = drawing.InsertModelAnnotations3(0, 32768, false, false, false, false); } catch (Exception ex) { Log("InsertModelAnnotations3 failed: " + ex.Message); }
+            int afterMarked = before;
+            try { afterMarked = view.View.GetDisplayDimensionCount(); } catch { }
+            if (afterMarked <= before)
+            {
+                try { drawing.InsertModelDimensions(0); fallbackUsed = true; } catch (Exception ex) { Log("InsertModelDimensions failed: " + ex.Message); }
+            }
+            int after = before;
+            try { after = view.View.GetDisplayDimensionCount(); } catch { }
+            int insertedCount = Math.Max(0, after - before);
+            b.DimensionCount += insertedCount;
+            return new Dictionary<string, object>
+            {
+                { "view", viewId },
+                { "selected", selected },
+                { "before", before },
+                { "after", after },
+                { "inserted", insertedCount },
+                { "markedResult", inserted == null ? null : "returned" },
+                { "fallbackUsed", fallbackUsed }
+            };
+        }
+
+        private double[] Point3Meters(object value, string what)
+        {
+            double[] p = Doubles(value, what);
+            if (p.Length < 2) throw new BridgeError("BAD_REQUEST", what + " 至少需要两个数");
+            return new double[] { p[0] / MmPerM, p[1] / MmPerM, p.Length > 2 ? p[2] / MmPerM : 0 };
+        }
+
+        public object AddDrawingDimensions(Dictionary<string, object> p)
+        {
+            string buildId = Str(p, "buildId", "");
+            BuildState b;
+            if (!builds.TryGetValue(buildId, out b)) throw new BridgeError("NO_BUILD", "找不到工程图批次。");
+            if (b.Kind != "drawing") throw new BridgeError("BAD_REQUEST", "只有工程图批次可以加尺寸。");
+            Activate(b);
+            IDrawingDoc drawing = b.Doc as IDrawingDoc;
+            if (drawing == null) throw new BridgeError("NO_DRAWING", "工程图文档不可用。");
+            string viewId = Str(p, "view", null);
+            if (!string.IsNullOrEmpty(viewId))
+            {
+                DrawingViewState activeView = RequireDrawingView(b, viewId);
+                drawing.ActivateView(activeView.View.Name);
+            }
+            try
+            {
+                ISheet currentSheetForDimensions = drawing.GetCurrentSheet() as ISheet;
+                if (currentSheetForDimensions != null) drawing.ActivateSheet(currentSheetForDimensions.GetName());
+            }
+            catch (Exception ex) { Log("activating sheet before dimensions failed: " + ex.Message); }
+            object[] items = Field(p, "items") == null ? new object[0] : AsArray(Field(p, "items"), "items");
+            List<object> results = new List<object>();
+            foreach (object rawItem in items)
+            {
+                Dictionary<string, object> item = Dict(rawItem, "dimension");
+                string kind = Str(item, "kind", "linear");
+                double textHeight = Num(item, "textHeight", 3.5) / MmPerM;
+                double rawValue = Num(item, "value", 0);
+                double value = rawValue / MmPerM;
+                string overrideText = Str(item, "text", null);
+                DisplayDimension dim = null;
+                try
+                {
+                    if (kind == "diameter")
+                    {
+                        double[] center = Point3Meters(Field(item, "center"), "center");
+                        double radius = Num(item, "radius", 0) / MmPerM;
+                        double[] near = new double[] { center[0] + radius, center[1], 0 };
+                        double[] far = new double[] { center[0] - radius, center[1], 0 };
+                        double[] normal = new double[] { 0, 0, 1 };
+                        double[] textPoint = Point3Meters(Field(item, "textPoint"), "textPoint");
+                        dim = drawing.CreateDiamDim4(textPoint, near, far, normal, textPoint, value, textHeight) as DisplayDimension;
+                    }
+                    else
+                    {
+                        double[] p0 = Point3Meters(Field(item, "p0"), "p0");
+                        double[] p1 = Point3Meters(Field(item, "p1"), "p1");
+                        double[] p3 = Point3Meters(Field(item, "p3"), "p3");
+                        double[] p4 = Point3Meters(Field(item, "p4"), "p4");
+                        double[] normal = new double[] { 0, 0, 1 };
+                        double[] textPoint = Point3Meters(Field(item, "textPoint"), "textPoint");
+                        double angle = Num(item, "angle", 0) * Math.PI / 180.0;
+                        dim = drawing.CreateLinearDim3(p0, p1, normal, p3, p4, value, 0, "",
+                            textPoint, angle, textHeight, "", "", "", "", 0, "", "", 0,
+                            0.0035, (int)swArrowStyle_e.swCLOSED_ARROWHEAD, 2, 0, 0.002, false, 0) as DisplayDimension;
+                    }
+                    if (dim == null) throw new BridgeError("DIMENSION_FAILED", "SolidWorks 没有创建出尺寸。");
+                    if (kind != "diameter")
+                    {
+                        string linearText = !string.IsNullOrEmpty(overrideText)
+                            ? overrideText
+                            : rawValue.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+                        dim.SetText(0, linearText);
+                    }
+                    else if (!string.IsNullOrEmpty(overrideText))
+                    {
+                        dim.SetText(0, overrideText);
+                    }
+                    string displayText = "";
+                    try { displayText = dim.GetText(0); } catch { }
+                    b.DimensionCount++;
+                    results.Add(new Dictionary<string, object> { { "kind", kind }, { "text", overrideText ?? "" }, { "displayText", displayText }, { "ok", true } });
+                }
+                catch (Exception ex)
+                {
+                    results.Add(new Dictionary<string, object> { { "kind", kind }, { "ok", false }, { "error", ex.Message } });
+                }
+            }
+            return new Dictionary<string, object> { { "results", results.ToArray() }, { "dimensionCount", b.DimensionCount } };
+        }
+
+        public object AddDrawingNotes(Dictionary<string, object> p)
+        {
+            string buildId = Str(p, "buildId", "");
+            BuildState b;
+            if (!builds.TryGetValue(buildId, out b)) throw new BridgeError("NO_BUILD", "找不到工程图批次。");
+            if (b.Kind != "drawing") throw new BridgeError("BAD_REQUEST", "只有工程图批次可以加注释。");
+            Activate(b);
+            IDrawingDoc drawing = b.Doc as IDrawingDoc;
+            if (drawing == null) throw new BridgeError("NO_DRAWING", "工程图文档不可用。");
+            object[] items = Field(p, "items") == null ? new object[0] : AsArray(Field(p, "items"), "items");
+            List<object> results = new List<object>();
+            foreach (object rawItem in items)
+            {
+                Dictionary<string, object> item = Dict(rawItem, "note");
+                string text = Str(item, "text", "");
+                double[] point = Point3Meters(Field(item, "point"), "point");
+                double height = Num(item, "height", 3.5) / MmPerM;
+                try
+                {
+                    INote note = drawing.CreateText2(text, point[0], point[1], 0, height, 0) as INote;
+                    string font = Str(item, "font", null);
+                    if (note != null && !string.IsNullOrEmpty(font))
+                    {
+                        try
+                        {
+                            TextFormat format = note.GetTextFormatAtIndex(0) as TextFormat;
+                            if (format != null)
+                            {
+                                format.TypeFaceName = font;
+                                format.CharHeight = height;
+                                note.SetTextFormatAtIndex(0, format);
+                            }
+                        }
+                        catch (Exception ex) { Log("note font override failed: " + ex.Message); }
+                    }
+                    b.NoteCount++;
+                    results.Add(new Dictionary<string, object> { { "text", text }, { "ok", note != null } });
+                }
+                catch (Exception ex)
+                {
+                    results.Add(new Dictionary<string, object> { { "text", text }, { "ok", false }, { "error", ex.Message } });
+                }
+            }
+            return new Dictionary<string, object> { { "results", results.ToArray() }, { "noteCount", b.NoteCount } };
+        }
+
+        public object SetPartMaterial(Dictionary<string, object> p)
+        {
+            string partPath = Str(p, "partPath", null);
+            string material = Str(p, "material", "1060 合金");
+            string database = Str(p, "database", "solidworks materials.sldmat");
+            if (string.IsNullOrEmpty(partPath) || !File.Exists(partPath))
+                throw new BridgeError("PART_NOT_FOUND", "找不到零件：" + partPath);
+            Connect(Str(p, "solidworksExecutable", null), true);
+            IModelDoc2 doc = app.GetOpenDocumentByName(partPath) as IModelDoc2;
+            bool opened = false;
+            if (doc == null)
+            {
+                int errors = 0, warnings = 0;
+                doc = app.OpenDoc6(partPath, (int)swDocumentTypes_e.swDocPART,
+                    (int)swOpenDocOptions_e.swOpenDocOptions_Silent, "", ref errors, ref warnings) as IModelDoc2;
+                opened = true;
+            }
+            if (doc == null) throw new BridgeError("OPEN_PART_FAILED", "打不开零件：" + partPath);
+            IPartDoc part = doc as IPartDoc;
+            if (part == null) throw new BridgeError("OPEN_PART_FAILED", "不是零件文档：" + partPath);
+            try
+            {
+                part.SetMaterialPropertyName2("", database, material);
+                string db = "";
+                string actual = part.GetMaterialPropertyName2("", out db);
+                doc.SaveAs(partPath);
+                return new Dictionary<string, object>
+                {
+                    { "partPath", partPath },
+                    { "material", actual },
+                    { "database", db }
+                };
+            }
+            catch (Exception ex) { throw new BridgeError("MATERIAL_FAILED", "设置材料失败：" + ex.Message); }
+            finally
+            {
+                if (opened) { try { app.CloseDoc(doc.GetTitle()); } catch { } }
+            }
+        }
+
+        public object AddDrawingProjectionSymbol(Dictionary<string, object> p)
+        {
+            string buildId = Str(p, "buildId", "");
+            BuildState b;
+            if (!builds.TryGetValue(buildId, out b)) throw new BridgeError("NO_BUILD", "找不到工程图批次。");
+            if (b.Kind != "drawing") throw new BridgeError("BAD_REQUEST", "只有工程图批次可以加投影符号。");
+            Activate(b);
+            IDrawingDoc drawing = b.Doc as IDrawingDoc;
+            if (drawing == null) throw new BridgeError("NO_DRAWING", "工程图文档不可用。");
+            double[] center = Point2(Field(p, "center"), "center");
+            double x = center[0] / MmPerM;
+            double y = center[1] / MmPerM;
+            try
+            {
+                b.Doc.ClearSelection2(true);
+                ISheet sheet = drawing.GetCurrentSheet() as ISheet;
+                if (sheet != null) drawing.ActivateSheet(sheet.GetName());
+                b.Doc.SketchManager.InsertSketch(true);
+                b.Doc.SketchManager.AddToDB = true;
+                // First-angle projection symbol: frustum on the left, concentric circles on the right.
+                double leftX = x - 0.012;
+                double neckX = x - 0.004;
+                double circleX = x + 0.005;
+                b.Doc.SketchManager.CreateLine(leftX, y - 0.002, 0, leftX, y + 0.002, 0);
+                b.Doc.SketchManager.CreateLine(leftX, y + 0.002, 0, neckX, y + 0.004, 0);
+                b.Doc.SketchManager.CreateLine(neckX, y + 0.004, 0, neckX, y - 0.004, 0);
+                b.Doc.SketchManager.CreateLine(neckX, y - 0.004, 0, leftX, y - 0.002, 0);
+                b.Doc.SketchManager.CreateCenterLine(x - 0.013, y, 0, x + 0.014, y, 0);
+                b.Doc.SketchManager.CreateCircleByRadius(circleX, y, 0, 0.004);
+                b.Doc.SketchManager.CreateCircleByRadius(circleX, y, 0, 0.0018);
+                b.Doc.SketchManager.CreateCenterLine(circleX, y - 0.005, 0, circleX, y + 0.005, 0);
+                b.Doc.SketchManager.AddToDB = false;
+                b.Doc.SketchManager.InsertSketch(true);
+                return new Dictionary<string, object> { { "center", center }, { "ok", true } };
+            }
+            catch (Exception ex) { throw new BridgeError("SYMBOL_FAILED", "绘制投影符号失败：" + ex.Message); }
         }
 
         public object AddMate(Dictionary<string, object> p)
@@ -2389,6 +3716,19 @@ namespace DshSolidWorks
             if (!builds.TryGetValue(buildId, out b)) throw new BridgeError("NO_BUILD", "找不到建模批次。");
             Activate(b);
             try { b.Doc.ForceRebuild3(false); } catch { }
+            if (b.Kind == "drawing")
+            {
+                if (b.DrawingViews.Count == 0) throw new BridgeError("NO_VIEW", "工程图结束，但还没有创建任何视图。");
+                Dictionary<string, object> drawingResult = new Dictionary<string, object>();
+                drawingResult["buildId"] = buildId;
+                drawingResult["kind"] = "drawing";
+                drawingResult["metrics"] = DrawingMetrics(b);
+                drawingResult["views"] = DrawingViewList(b);
+                drawingResult["lastCheckpoint"] = b.LastCheckpoint;
+                drawingResult["open"] = true;
+                drawingResult["title"] = b.Title;
+                return drawingResult;
+            }
             if (b.Kind == "assembly")
             {
                 if (b.Components.Count == 0) throw new BridgeError("NO_COMPONENT", "装配结束，但装配体里没有组件。");
@@ -2447,12 +3787,16 @@ namespace DshSolidWorks
             result["kind"] = b.Kind;
             result["title"] = b.Title;
             result["path"] = b.Doc.GetPathName();
-            result["metrics"] = Metrics(b);
+            result["metrics"] = b.Kind == "drawing" ? DrawingMetrics(b) : Metrics(b);
             result["features"] = FeatureList(b);
             if (b.Kind == "assembly")
             {
                 result["components"] = ComponentList(b);
                 result["mates"] = MateList(b);
+            }
+            if (b.Kind == "drawing")
+            {
+                result["views"] = DrawingViewList(b);
             }
             result["tree"] = tree.ToArray();
             result["lastCheckpoint"] = b.LastCheckpoint;
@@ -2502,6 +3846,30 @@ namespace DshSolidWorks
                     catch { }
                 }
             }
+        }
+
+        private string FindDrawingImage(BuildState b, string pngPath, string stagingDir)
+        {
+            Activate(b);
+            string bmpPath = Path.Combine(stagingDir, "drawing_preview_" + b.Id + ".bmp");
+            try
+            {
+                IDrawingDoc drawing = b.Doc as IDrawingDoc;
+                if (drawing != null) drawing.ViewFullPage();
+                else b.Doc.ViewZoomtofit2();
+            }
+            catch { }
+            bool ok = false;
+                try { ok = b.Doc.SaveBMP(bmpPath, 2400, 1131); }
+            catch (Exception ex) { throw new BridgeError("DRAWING_SCREENSHOT_FAILED", "保存图纸截图失败：" + ex.Message); }
+            if (!ok) throw new BridgeError("DRAWING_SCREENSHOT_FAILED", "SolidWorks 没有保存图纸截图。");
+            try
+            {
+                using (Image image = Image.FromFile(bmpPath)) image.Save(pngPath, ImageFormat.Png);
+                try { File.Delete(bmpPath); } catch { }
+            }
+            catch (Exception ex) { throw new BridgeError("DRAWING_SCREENSHOT_FAILED", "把图纸截图转成 PNG 失败：" + ex.Message); }
+            return pngPath;
         }
 
         private string ExportPdf(BuildState b, string pdfPath, string drawingTemplate, string stagingDir)
@@ -2580,13 +3948,14 @@ namespace DshSolidWorks
             string stlPath = Str(p, "stlPath", null);
             string pdfPath = Str(p, "pdfPath", null);
             string pngPath = Str(p, "pngPath", null);
+            string dwgPath = Str(p, "dwgPath", null);
             string drawingTemplate = FindTemplate(true, Str(p, "drawingTemplate", null));
             string stagingDir = Str(p, "stagingDir", Path.GetDirectoryName(partPath));
             bool overwrite = Bool(p, "overwrite", false);
             if (string.IsNullOrEmpty(partPath)) throw new BridgeError("BAD_REQUEST", "缺少 partPath");
             Directory.CreateDirectory(stagingDir);
             Directory.CreateDirectory(Path.GetDirectoryName(partPath));
-            string[] targets = new string[] { partPath, stepPath, stlPath, pdfPath, pngPath };
+            string[] targets = new string[] { partPath, stepPath, stlPath, pdfPath, pngPath, dwgPath };
             if (!overwrite)
             {
                 foreach (string target in targets)
@@ -2598,6 +3967,44 @@ namespace DshSolidWorks
             Activate(b);
             List<object> files = new List<object>();
             List<object> errors = new List<object>();
+            if (b.Kind == "drawing")
+            {
+                SaveDirect(b, partPath);
+                try { b.CurrentPath = partPath; b.Title = b.Doc.GetTitle(); } catch { }
+                AddFile(files, "slddrw", partPath);
+                foreach (string[] pair in new string[][] { new string[] { "pdf", pdfPath }, new string[] { "dwg", dwgPath } })
+                {
+                    string format = pair[0];
+                    string target = pair[1];
+                    if (string.IsNullOrEmpty(target)) continue;
+                    try
+                    {
+                        int e = 0, w = 0;
+                        bool ok = ((IModelDocExtension)b.Doc.Extension).SaveAs3(target, 0,
+                            (int)swSaveAsOptions_e.swSaveAsOptions_Silent, null, null, ref e, ref w);
+                        if (!ok) throw new Exception("错误 " + e + "，警告 " + w);
+                        AddFile(files, format, target);
+                    }
+                    catch (Exception ex) { AddError(errors, format, ex.Message); }
+                }
+                if (!string.IsNullOrEmpty(pngPath))
+                {
+                    try
+                    {
+                        FindDrawingImage(b, pngPath, stagingDir);
+                        AddFile(files, "png", pngPath);
+                    }
+                    catch (Exception ex) { AddError(errors, "png", ex.Message); }
+                }
+                Dictionary<string, object> drawingResult = new Dictionary<string, object>();
+                drawingResult["buildId"] = buildId;
+                drawingResult["kind"] = "drawing";
+                drawingResult["files"] = files.ToArray();
+                drawingResult["errors"] = errors.ToArray();
+                drawingResult["success"] = errors.Count == 0;
+                drawingResult["partName"] = b.Name;
+                return drawingResult;
+            }
             SaveDirect(b, partPath);
             try { b.CurrentPath = partPath; b.Title = b.Doc.GetTitle(); } catch { }
             AddFile(files, b.Kind == "assembly" ? "sldasm" : "sldprt", partPath);
@@ -2808,13 +4215,87 @@ namespace DshSolidWorks
             }
         }
 
+        public object PreviewTemplate(Dictionary<string, object> p)
+        {
+            string templatePath = Str(p, "templatePath", null);
+            string sheetFormatPath = Str(p, "sheetFormatPath", null);
+            string pdfPath = Str(p, "pdfPath", null);
+            string pngPath = Str(p, "pngPath", null);
+            if (string.IsNullOrEmpty(templatePath) || !File.Exists(templatePath))
+                throw new BridgeError("NO_TEMPLATE", "找不到要预览的模板：" + templatePath);
+            Connect(Str(p, "solidworksExecutable", null), true);
+            object created = null;
+            try { created = app.NewDocument(templatePath, 0, 0, 0); }
+            catch (Exception ex) { throw new BridgeError("TEMPLATE_PREVIEW_FAILED", "从模板新建图纸失败：" + ex.Message); }
+            IModelDoc2 doc = created as IModelDoc2;
+            if (doc == null) throw new BridgeError("TEMPLATE_PREVIEW_FAILED", "SolidWorks 没有创建出图纸。");
+            try
+            {
+                if (!string.IsNullOrEmpty(sheetFormatPath) && File.Exists(sheetFormatPath))
+                {
+                    IDrawingDoc drawing = doc as IDrawingDoc;
+                    ISheet sheet = drawing == null ? null : drawing.GetCurrentSheet() as ISheet;
+                    if (sheet != null)
+                    {
+                        sheet.SetTemplateName(sheetFormatPath);
+                        sheet.ReloadTemplate(true);
+                    }
+                }
+                try { doc.ViewZoomtofit2(); } catch { }
+                if (!string.IsNullOrEmpty(pdfPath))
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(pdfPath));
+                    int errors = 0, warnings = 0;
+                    bool ok = ((IModelDocExtension)doc.Extension).SaveAs3(pdfPath, 0,
+                        (int)swSaveAsOptions_e.swSaveAsOptions_Silent, null, null, ref errors, ref warnings);
+                    if (!ok) throw new BridgeError("TEMPLATE_PREVIEW_FAILED", "模板 PDF 失败（错误 " + errors + "，警告 " + warnings + "）。");
+                }
+                if (!string.IsNullOrEmpty(pngPath))
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(pngPath));
+                    string bmpPath = Path.Combine(Path.GetDirectoryName(pngPath), "template_" + DateTime.Now.Ticks + ".bmp");
+                    bool ok = doc.SaveBMP(bmpPath, 1600, 1200);
+                    if (!ok) throw new BridgeError("TEMPLATE_PREVIEW_FAILED", "模板 PNG 失败。");
+                    using (Image image = Image.FromFile(bmpPath)) image.Save(pngPath, ImageFormat.Png);
+                    try { File.Delete(bmpPath); } catch { }
+                }
+            }
+            catch (BridgeError) { throw; }
+            catch (Exception ex) { throw new BridgeError("TEMPLATE_PREVIEW_FAILED", "模板预览失败：" + ex.Message); }
+            finally
+            {
+                try { app.CloseDoc(doc.GetTitle()); } catch { }
+            }
+            return new Dictionary<string, object>
+            {
+                { "templatePath", templatePath },
+                { "pdfPath", pdfPath },
+                { "pngPath", pngPath }
+            };
+        }
+
         public object Execute(string method, Dictionary<string, object> p)
         {
             if (method == "status") return Status(p);
             if (method == "begin_build") return BeginBuild(p);
             if (method == "begin_assembly") return BeginAssembly(p);
+            if (method == "begin_drawing") return BeginDrawing(p);
+            if (method == "create_drawing_template") return CreateDrawingTemplate(p);
             if (method == "add_feature") return AddFeature(p);
             if (method == "add_mate") return AddMate(p);
+            if (method == "add_drawing_view") return AddDrawingView(p);
+            if (method == "add_drawing_section") return AddDrawingSection(p);
+            if (method == "insert_drawing_bom") return InsertDrawingBom(p);
+            if (method == "add_drawing_balloons") return AddDrawingBalloons(p);
+            if (method == "inspect_drawing_aux") return InspectDrawingAux(p);
+            if (method == "inspect_sheet_format") return InspectSheetFormat(p);
+            if (method == "edit_drawing_title_block") return EditDrawingTitleBlock(p);
+            if (method == "set_drawing_bom_data") return SetDrawingBomData(p);
+            if (method == "insert_drawing_dimensions") return InsertDrawingDimensions(p);
+            if (method == "add_drawing_dimensions") return AddDrawingDimensions(p);
+            if (method == "add_drawing_notes") return AddDrawingNotes(p);
+            if (method == "set_part_material") return SetPartMaterial(p);
+            if (method == "add_drawing_projection_symbol") return AddDrawingProjectionSymbol(p);
             if (method == "finish_build") return FinishBuild(p);
             if (method == "inspect") return Inspect(p);
             if (method == "inspect_part") return InspectPart(p);
@@ -2825,6 +4306,7 @@ namespace DshSolidWorks
             if (method == "close_document_path") return CloseDocumentPath(p);
             if (method == "discard_documents") return DiscardDocuments(p);
             if (method == "capture_document") return CaptureDocument(p);
+            if (method == "preview_template") return PreviewTemplate(p);
             throw new BridgeError("BAD_METHOD", "未知命令 " + method);
         }
     }

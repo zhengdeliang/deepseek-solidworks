@@ -13,8 +13,8 @@ const ID_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const PARAM_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const PLANE_BASES = new Set(['Front', 'Top', 'Right']);
 const AXES = new Set(['X', 'Y', 'Z']);
-const FORMATS = new Set(['step', 'stl', 'pdf']);
-const RECIPE_TYPES = new Set(['part', 'assembly']);
+const FORMATS = new Set(['step', 'stl', 'pdf', 'dwg']);
+const RECIPE_TYPES = new Set(['part', 'assembly', 'drawing']);
 const MATE_TYPES = new Set(['coincident', 'concentric', 'distance']);
 const MATE_ALIGNS = new Set(['aligned', 'antialigned']);
 const FEATURE_KINDS = new Set([
@@ -880,7 +880,231 @@ function validateFeature(raw, base, priorIds, ctx) {
   return feature;
 }
 
+function point23(value, where, ctx) {
+  if (!Array.isArray(value) || (value.length !== 2 && value.length !== 3)) {
+    ctx.error(where, '必须是两个或三个数的数组');
+    return [0, 0];
+  }
+  return value.map((item, index) => finiteNumber(item, `${where}[${index}]`, ctx));
+}
+
+function validateDrawingViews(raw, ctx) {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    ctx.error('views', '至少需要一个基础视图');
+    return [];
+  }
+  const ids = new Set();
+  const result = [];
+  raw.forEach((item, index) => {
+    const at = `views[${index}]`;
+    if (!isRecord(item)) { ctx.error(at, '必须是对象'); return; }
+    checkKeys(item, ['id', 'orientation', 'label', 'position'], at, ctx);
+    const id = nonEmptyString(item.id, `${at}.id`, ctx, 80);
+    if (!ID_PATTERN.test(id)) ctx.error(`${at}.id`, '只能由字母、数字、下划线组成，且不能以数字开头');
+    if (ids.has(id)) ctx.error(`${at}.id`, 'id 重复');
+    ids.add(id);
+    const orientation = nonEmptyString(item.orientation, `${at}.orientation`, ctx, 80);
+    if (item.label !== undefined && typeof item.label !== 'string') ctx.error(`${at}.label`, '必须是字符串');
+    result.push({
+      id,
+      orientation,
+      label: typeof item.label === 'string' ? item.label : '',
+      position: point2(item.position, `${at}.position`, ctx),
+    });
+  });
+  return { views: result, ids };
+}
+
+function validateDrawingSections(raw, viewIds, ctx) {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) { ctx.error('sections', '必须是数组'); return []; }
+  const result = [];
+  raw.forEach((item, index) => {
+    const at = `sections[${index}]`;
+    if (!isRecord(item)) { ctx.error(at, '必须是对象'); return; }
+    checkKeys(item, ['id', 'parent', 'label', 'position', 'sectionLine'], at, ctx);
+    const id = nonEmptyString(item.id, `${at}.id`, ctx, 80);
+    if (!ID_PATTERN.test(id)) ctx.error(`${at}.id`, '只能由字母、数字、下划线组成，且不能以数字开头');
+    if (viewIds.has(id)) ctx.error(`${at}.id`, 'id 重复');
+    viewIds.add(id);
+    const parent = nonEmptyString(item.parent, `${at}.parent`, ctx, 80);
+    if (!viewIds.has(parent)) ctx.error(`${at}.parent`, '必须是前面声明的视图 id');
+    const label = nonEmptyString(item.label, `${at}.label`, ctx, 40);
+    const sectionLine = item.sectionLine;
+    if (!Array.isArray(sectionLine) || sectionLine.length !== 4) {
+      ctx.error(`${at}.sectionLine`, '必须是四个数的数组 [x1,y1,x2,y2]');
+    }
+    result.push({
+      id,
+      parent,
+      label,
+      position: point2(item.position, `${at}.position`, ctx),
+      sectionLine: Array.isArray(sectionLine) && sectionLine.length === 4
+        ? sectionLine.map((value, i) => finiteNumber(value, `${at}.sectionLine[${i}]`, ctx))
+        : [0, 0, 0, 0],
+    });
+  });
+  return result;
+}
+
+function validateDrawingDimensions(raw, viewIds, ctx) {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) { ctx.error('dimensions', '必须是数组'); return []; }
+  const result = [];
+  raw.forEach((item, index) => {
+    const at = `dimensions[${index}]`;
+    if (!isRecord(item)) { ctx.error(at, '必须是对象'); return; }
+    const kind = item.kind;
+    if (kind !== 'linear' && kind !== 'diameter') {
+      ctx.error(`${at}.kind`, '只能是 linear 或 diameter');
+      return;
+    }
+    if (kind === 'linear') {
+      checkKeys(item, ['kind', 'p0', 'p1', 'p3', 'p4', 'textPoint', 'value', 'angle', 'textHeight', 'text'], at, ctx);
+      result.push({
+        kind,
+        p0: point23(item.p0, `${at}.p0`, ctx),
+        p1: point23(item.p1, `${at}.p1`, ctx),
+        p3: point23(item.p3, `${at}.p3`, ctx),
+        p4: point23(item.p4, `${at}.p4`, ctx),
+        textPoint: point23(item.textPoint, `${at}.textPoint`, ctx),
+        value: positiveNumber(item.value, `${at}.value`, ctx),
+        angle: item.angle === undefined ? 0 : finiteNumber(item.angle, `${at}.angle`, ctx),
+        textHeight: item.textHeight === undefined ? 3.5 : positiveNumber(item.textHeight, `${at}.textHeight`, ctx),
+        text: typeof item.text === 'string' ? item.text : undefined,
+      });
+    } else {
+      checkKeys(item, ['kind', 'center', 'radius', 'textPoint', 'value', 'textHeight', 'text'], at, ctx);
+      result.push({
+        kind,
+        center: point23(item.center, `${at}.center`, ctx),
+        radius: positiveNumber(item.radius, `${at}.radius`, ctx),
+        textPoint: point23(item.textPoint, `${at}.textPoint`, ctx),
+        value: positiveNumber(item.value, `${at}.value`, ctx),
+        textHeight: item.textHeight === undefined ? 3.5 : positiveNumber(item.textHeight, `${at}.textHeight`, ctx),
+        text: typeof item.text === 'string' ? item.text : undefined,
+      });
+    }
+  });
+  return result;
+}
+
+function validateDrawingNotes(raw, ctx) {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) { ctx.error('notes', '必须是数组'); return []; }
+  const result = [];
+  raw.forEach((item, index) => {
+    const at = `notes[${index}]`;
+    if (!isRecord(item)) { ctx.error(at, '必须是对象'); return; }
+    checkKeys(item, ['text', 'point', 'height', 'font'], at, ctx);
+    result.push({
+      text: nonEmptyString(item.text, `${at}.text`, ctx, 1000),
+      point: point2(item.point, `${at}.point`, ctx),
+      height: item.height === undefined ? 3.5 : positiveNumber(item.height, `${at}.height`, ctx),
+      font: typeof item.font === 'string' && item.font ? item.font : undefined,
+    });
+  });
+  return result;
+}
+
+function validateDrawingBom(raw, viewIds, ctx) {
+  if (!isRecord(raw)) { ctx.error('bom', '必须是对象'); return null; }
+  checkKeys(raw, ['view', 'tableTemplate', 'position', 'rows'], 'bom', ctx);
+  const view = nonEmptyString(raw.view, 'bom.view', ctx, 80);
+  if (!viewIds.has(view)) ctx.error('bom.view', '必须是已声明的视图 id');
+  const rows = [];
+  if (!Array.isArray(raw.rows)) ctx.error('bom.rows', '必须是数组');
+  else raw.rows.forEach((row, index) => {
+    const at = `bom.rows[${index}]`;
+    if (!isRecord(row)) { ctx.error(at, '必须是对象'); return; }
+    checkKeys(row, ['code', 'name', 'material', 'unitMass', 'totalMass', 'remark'], at, ctx);
+    const normalizedRow = {};
+    for (const key of ['code', 'name', 'material', 'unitMass', 'totalMass', 'remark']) {
+      if (row[key] !== undefined && typeof row[key] !== 'string') ctx.error(`${at}.${key}`, '必须是字符串');
+      normalizedRow[key] = typeof row[key] === 'string' ? row[key] : '';
+    }
+    rows.push(normalizedRow);
+  });
+  return {
+    view,
+    tableTemplate: nonEmptyString(raw.tableTemplate, 'bom.tableTemplate', ctx, 300),
+    position: point2(raw.position, 'bom.position', ctx),
+    rows,
+  };
+}
+
+function validateDrawingTitleBlock(raw, ctx) {
+  if (!isRecord(raw)) { ctx.error('titleBlock', '必须是对象'); return null; }
+  checkKeys(raw, ['name', 'drawingNumber', 'mass', 'scale', 'unitName', 'sheetCount'], 'titleBlock', ctx);
+  return {
+    name: nonEmptyString(raw.name, 'titleBlock.name', ctx, 100),
+    drawingNumber: nonEmptyString(raw.drawingNumber, 'titleBlock.drawingNumber', ctx, 40),
+    mass: positiveNumber(raw.mass, 'titleBlock.mass', ctx),
+    scale: nonEmptyString(raw.scale, 'titleBlock.scale', ctx, 20),
+    unitName: typeof raw.unitName === 'string' ? raw.unitName : '（单位名称）',
+    sheetCount: String(raw.sheetCount ?? '1'),
+  };
+}
+
+function validateDrawingChecks(value, ctx) {
+  if (!isRecord(value)) { ctx.error('checks', '必须是对象'); return {}; }
+  checkKeys(value, ['viewCount', 'sectionCount', 'bomRows', 'balloonCount', 'dimensionCount', 'noteCount'], 'checks', ctx);
+  const result = {};
+  let hasCheck = false;
+  for (const key of ['viewCount', 'sectionCount', 'bomRows', 'balloonCount', 'dimensionCount', 'noteCount']) {
+    if (value[key] === undefined) continue;
+    const count = integer(value[key], `checks.${key}`, ctx);
+    if (count < 0) ctx.error(`checks.${key}`, '不能小于 0');
+    result[key] = count;
+    hasCheck = true;
+  }
+  if (!hasCheck) ctx.error('checks', '至少给一个视图/尺寸/BOM/序号/注释数量检查');
+  return result;
+}
+
+function validateDrawing(raw, ctx) {
+  if (raw.features !== undefined) ctx.error('features', '工程图配方不支持 features');
+  if (raw.components !== undefined) ctx.error('components', '工程图配方不支持 components');
+  if (raw.mates !== undefined) ctx.error('mates', '工程图配方不支持 mates');
+  const source = nonEmptyString(raw.source, 'source', ctx, 500);
+  const template = nonEmptyString(raw.template, 'template', ctx, 500);
+  const views = validateDrawingViews(raw.views, ctx);
+  const viewIds = views.ids || new Set();
+  const viewList = views.views || [];
+  const sections = validateDrawingSections(raw.sections, viewIds, ctx);
+  const dimensions = validateDrawingDimensions(raw.dimensions, viewIds, ctx);
+  const notes = validateDrawingNotes(raw.notes, ctx);
+  const bom = validateDrawingBom(raw.bom, viewIds, ctx);
+  if (!isRecord(raw.balloons)) ctx.error('balloons', '必须是对象');
+  else {
+    checkKeys(raw.balloons, ['view'], 'balloons', ctx);
+    if (!viewIds.has(raw.balloons.view)) ctx.error('balloons.view', '必须是已声明的视图 id');
+  }
+  const titleBlock = validateDrawingTitleBlock(raw.titleBlock, ctx);
+  let projectionSymbol = null;
+  if (raw.projectionSymbol !== undefined) {
+    if (!isRecord(raw.projectionSymbol)) ctx.error('projectionSymbol', '必须是对象');
+    else {
+      checkKeys(raw.projectionSymbol, ['center'], 'projectionSymbol', ctx);
+      projectionSymbol = { center: point2(raw.projectionSymbol.center, 'projectionSymbol.center', ctx) };
+    }
+  }
+  return {
+    source,
+    template,
+    views: viewList,
+    sections,
+    dimensions,
+    notes,
+    bom,
+    balloons: { view: raw.balloons?.view || '' },
+    titleBlock,
+    projectionSymbol,
+  };
+}
+
 function validateChecks(value, ctx) {
+  if (ctx.kind === 'drawing') return validateDrawingChecks(value, ctx);
   if (ctx.kind === 'assembly') return validateAssemblyChecks(value, ctx);
   if (value === undefined) {
     ctx.error('checks', '至少给 bodyCount、bbox 或 volume 之一，作为建完后的检查');
@@ -933,7 +1157,7 @@ function validateChecks(value, ctx) {
 }
 
 function validateOutputs(value, ctx) {
-  const defaults = ctx.kind === 'assembly' ? ['step'] : ['step', 'stl', 'pdf'];
+  const defaults = ctx.kind === 'assembly' ? ['step'] : ctx.kind === 'drawing' ? ['pdf', 'dwg'] : ['step', 'stl', 'pdf'];
   if (value === undefined) return { formats: defaults, overwrite: false };
   if (!isRecord(value)) {
     ctx.error('outputs', '必须是对象');
@@ -948,6 +1172,7 @@ function validateOutputs(value, ctx) {
       for (const format of value.formats) {
         if (!FORMATS.has(format)) ctx.error('outputs.formats', `不支持格式 ${JSON.stringify(format)}`);
         else if (ctx.kind === 'assembly' && format !== 'step') ctx.error('outputs.formats', 'v3 装配体暂时只支持 step（原生 SLDASM 和 PNG 总会生成）');
+        else if (ctx.kind === 'drawing' && format !== 'pdf' && format !== 'dwg') ctx.error('outputs.formats', '工程图只支持 pdf 和 dwg（原生 SLDDRW 和 PNG 总会生成）');
         else if (!formats.includes(format)) formats.push(format);
       }
     }
@@ -1058,8 +1283,46 @@ function buildAssemblySummary(recipe, normalized, target) {
   return lines.join('\n');
 }
 
+function buildDrawingSummary(recipe, normalized, target) {
+  const lines = [];
+  lines.push(`工程图：${recipe.name}（${recipe.units}）`);
+  lines.push(`说明：${recipe.summary}`);
+  if (recipe.assumptions.length > 0) {
+    lines.push('假设与限制：');
+    for (const item of recipe.assumptions) lines.push(`- ${item}`);
+  }
+  lines.push(`源装配体：${normalized.source}`);
+  lines.push(`工程图模板：${normalized.template}`);
+  lines.push('视图：');
+  normalized.views.forEach((view, index) => {
+    lines.push(`${index + 1}. ${view.id} — ${view.orientation}，位置 [${view.position.join(',')}] mm${view.label ? `，标签 ${view.label}` : ''}`);
+  });
+  if (normalized.sections.length > 0) {
+    lines.push('剖视图：');
+    normalized.sections.forEach((section, index) => {
+      lines.push(`${index + 1}. ${section.label} — 从 ${section.parent} 剖切，位置 [${section.position.join(',')}] mm`);
+    });
+  }
+  lines.push(`尺寸：${normalized.dimensions.length} 个；注释：${normalized.notes.length} 条；BOM：${normalized.bom.rows.length} 行；零件序号：${normalized.balloons.view}`);
+  lines.push(`标题栏：名称 ${normalized.titleBlock.name}，图号 ${normalized.titleBlock.drawingNumber}，质量 ${normalized.titleBlock.mass}，比例 ${normalized.titleBlock.scale}`);
+  const check = normalized.checks;
+  const checkParts = [];
+  if (check.viewCount !== undefined) checkParts.push(`视图 ${check.viewCount} 个`);
+  if (check.sectionCount !== undefined) checkParts.push(`剖视图 ${check.sectionCount} 个`);
+  if (check.bomRows !== undefined) checkParts.push(`BOM ${check.bomRows} 行`);
+  if (check.balloonCount !== undefined) checkParts.push(`序号 ${check.balloonCount} 个`);
+  if (check.dimensionCount !== undefined) checkParts.push(`尺寸 ${check.dimensionCount} 个`);
+  if (check.noteCount !== undefined) checkParts.push(`注释 ${check.noteCount} 条`);
+  lines.push(`建完后检查：${checkParts.join('；')}`);
+  const formats = ['SLDDRW', ...normalized.outputs.formats.map((item) => item.toUpperCase()), 'PNG'];
+  lines.push(`输出：${target}（${formats.join(' / ')}），${normalized.outputs.overwrite ? '允许覆盖同名输出' : '不覆盖已有输出'}`);
+  lines.push('SolidWorks 中只新建这份工程图；不修改源装配体和零件。');
+  return lines.join('\n');
+}
+
 function buildSummary(recipe, normalized, target) {
   if (normalized.kind === 'assembly') return buildAssemblySummary(recipe, normalized, target);
+  if (normalized.kind === 'drawing') return buildDrawingSummary(recipe, normalized, target);
   const lines = [];
   lines.push(`零件：${recipe.name}（${recipe.units}）`);
   lines.push(`说明：${recipe.summary}`);
@@ -1133,10 +1396,11 @@ export function parseRecipe(raw, options = {}) {
   const allowedTop = [
     'schema', 'type', 'name', 'units', 'summary', 'assumptions', 'parameters',
     'planes', 'features', 'components', 'mates', 'checks', 'outputs',
+    'source', 'template', 'views', 'sections', 'dimensions', 'notes', 'bom', 'balloons', 'titleBlock', 'projectionSymbol',
   ];
   checkKeys(raw, allowedTop, '', ctx);
   if (raw.schema !== 1) ctx.error('schema', '必须是 1');
-  if (!RECIPE_TYPES.has(requestedType)) ctx.error('type', '只能是 part 或 assembly');
+  if (!RECIPE_TYPES.has(requestedType)) ctx.error('type', '只能是 part、assembly 或 drawing');
   const name = validateRecipeName(raw.name, ctx);
   const units = raw.units === undefined ? 'mm' : validateUnit(raw.units, 'units', ctx);
   if (typeof raw.summary !== 'string' || raw.summary.trim() === '') ctx.error('summary', '请写一句给人看的方案说明');
@@ -1168,11 +1432,14 @@ export function parseRecipe(raw, options = {}) {
   let features = [];
   let components = [];
   let mates = [];
+  let drawing = null;
   if (kind === 'assembly') {
     if (raw.features !== undefined) ctx.error('features', '装配体配方不支持 features；组件请写到 components');
     if (raw.planes !== undefined) ctx.error('planes', '装配体配方不支持 planes');
     components = validateAssemblyComponents(raw.components, ctx);
     mates = validateAssemblyMates(raw.mates, ctx);
+  } else if (kind === 'drawing') {
+    drawing = validateDrawing(raw, ctx);
   } else {
     if (raw.components !== undefined) ctx.error('components', '单件配方不支持 components；装配体请把 type 设为 assembly');
     if (raw.mates !== undefined) ctx.error('mates', '单件配方不支持 mates');
@@ -1199,7 +1466,22 @@ export function parseRecipe(raw, options = {}) {
 
   let recipe;
   let normalized;
-  if (kind === 'assembly') {
+  if (kind === 'drawing') {
+    recipe = {
+      schema: 1,
+      type: 'drawing',
+      kind: 'drawing',
+      name,
+      units,
+      summary,
+      assumptions,
+      parameters: ctx.parameters,
+      ...drawing,
+      checks,
+      outputs,
+    };
+    normalized = { ...recipe, planes: [], features: [] };
+  } else if (kind === 'assembly') {
     recipe = {
       schema: 1,
       type: 'assembly',
@@ -1232,7 +1514,9 @@ export function parseRecipe(raw, options = {}) {
     };
     normalized = { ...recipe, features };
   }
-  const workspaceOutput = options.outputRoot ?? 'models';
+  const workspaceOutput = kind === 'drawing'
+    ? (options.drawingOutputRoot ?? 'drawings')
+    : (options.outputRoot ?? 'models');
   const target = `${workspaceOutput}/${name}`;
   return {
     recipe,
@@ -1250,6 +1534,15 @@ export function validateRecipeObject(raw) {
 export function evaluateChecks(normalized, metrics) {
   const checks = normalized.checks;
   const results = [];
+  for (const key of ['viewCount', 'sectionCount', 'bomRows', 'balloonCount', 'dimensionCount', 'noteCount']) {
+    if (checks[key] === undefined) continue;
+    results.push({
+      name: key,
+      expected: checks[key],
+      actual: metrics[key],
+      pass: metrics[key] === checks[key],
+    });
+  }
   if (checks.componentCount !== undefined) {
     const actual = metrics.componentCount;
     results.push({

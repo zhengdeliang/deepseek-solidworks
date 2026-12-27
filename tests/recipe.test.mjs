@@ -312,3 +312,46 @@ test('wall lamp part and assembly recipes parse', () => {
   assert.equal(assembly.normalized.mates[0].align, 'antialigned');
   assert.equal(assembly.normalized.checks.mateCount, 4);
 });
+
+test('wall lamp assembly drawing recipe parses and checks', () => {
+  const text = fs.readFileSync(path.join(root, 'plans', '壁装阅读灯转轴座装配图.json'), 'utf8');
+  const parsed = parseRecipeText(text, { drawingOutputRoot: 'drawings' });
+  assert.equal(parsed.normalized.kind, 'drawing');
+  assert.equal(parsed.normalized.views.length, 2);
+  assert.equal(parsed.normalized.sections.length, 1);
+  assert.equal(parsed.normalized.dimensions.length, 9);
+  assert.equal(parsed.normalized.notes.length, 6);
+  assert.equal(parsed.normalized.bom.rows.length, 3);
+  assert.equal(parsed.normalized.titleBlock.drawingNumber, 'J-00');
+  assert.deepEqual(parsed.normalized.outputs.formats, ['pdf', 'dwg']);
+  assert.match(parsed.summary, /工程图/);
+  const metrics = {
+    viewCount: 3,
+    sectionCount: 1,
+    bomRows: 3,
+    balloonCount: 3,
+    dimensionCount: 9,
+    noteCount: 6,
+  };
+  assert.equal(evaluateChecks(parsed.normalized, metrics).every((item) => item.pass), true);
+  assert.equal(evaluateChecks(parsed.normalized, { ...metrics, sectionCount: 0 }).some((item) => !item.pass), true);
+});
+
+test('drawing recipe rejects part fields and invalid outputs', () => {
+  const base = JSON.parse(fs.readFileSync(path.join(root, 'plans', '壁装阅读灯转轴座装配图.json'), 'utf8'));
+  const rejects = (mutate, expected) => {
+    const copy = JSON.parse(JSON.stringify(base));
+    mutate(copy);
+    assert.throws(
+      () => parseRecipeText(JSON.stringify(copy)),
+      (error) => error instanceof RecipeError && error.message.includes(expected),
+    );
+  };
+  rejects((r) => { r.features = []; }, '不支持 features');
+  rejects((r) => { r.components = []; }, '不支持 components');
+  rejects((r) => { r.outputs.formats = ['step']; }, '工程图只支持 pdf 和 dwg');
+  rejects((r) => { r.sections[0].parent = 'missing'; }, '视图 id');
+  rejects((r) => { r.bom.view = 'missing'; }, '视图 id');
+  rejects((r) => { r.views = []; }, '至少需要一个基础视图');
+  rejects((r) => { r.checks = {}; }, '至少给一个');
+});
