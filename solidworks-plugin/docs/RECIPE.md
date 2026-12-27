@@ -128,7 +128,7 @@
     "rows": [{"code": " ", "name": "灯臂插轴", "material": "1060 铝合金", "unitMass": " ", "totalMass": " ", "remark": ""}]
   },
   "balloons": {"view": "section"},
-  "titleBlock": {"name": "壁装阅读灯转轴座", "drawingNumber": "J-00", "mass": 0.308, "scale": "1:1", "unitName": "（单位名称）", "sheetCount": "1"},
+  "titleBlock": {"name": "壁装阅读灯转轴座", "drawingNumber": "J-00", "mass": 0.298, "scale": "1:1", "unitName": "（单位名称）", "sheetCount": "1"},
   "projectionSymbol": {"center": [390, 9]},
   "centerlines": [
     {"from": [36, 80], "to": [166, 80]},

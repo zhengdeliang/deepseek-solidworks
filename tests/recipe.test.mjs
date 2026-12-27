@@ -319,8 +319,8 @@ test('wall lamp assembly drawing recipe parses and checks', () => {
   assert.equal(parsed.normalized.kind, 'drawing');
   assert.equal(parsed.normalized.views.length, 2);
   assert.equal(parsed.normalized.sections.length, 1);
-  assert.equal(parsed.normalized.dimensions.length, 9);
-  assert.equal(parsed.normalized.notes.length, 6);
+  assert.equal(parsed.normalized.dimensions.length, 7);
+  assert.equal(parsed.normalized.notes.length, 8);
   assert.equal(parsed.normalized.bom.rows.length, 3);
   assert.equal(parsed.normalized.centerlines.length, 7);
   assert.equal(parsed.normalized.titleBlock.drawingNumber, 'J-00');
@@ -331,8 +331,8 @@ test('wall lamp assembly drawing recipe parses and checks', () => {
     sectionCount: 1,
     bomRows: 3,
     balloonCount: 3,
-    dimensionCount: 9,
-    noteCount: 6,
+    dimensionCount: 7,
+    noteCount: 8,
   };
   assert.equal(evaluateChecks(parsed.normalized, metrics).every((item) => item.pass), true);
   assert.equal(evaluateChecks(parsed.normalized, { ...metrics, sectionCount: 0 }).some((item) => !item.pass), true);

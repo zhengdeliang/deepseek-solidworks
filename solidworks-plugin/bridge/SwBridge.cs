@@ -3519,12 +3519,13 @@ namespace DshSolidWorks
                     {
                         try
                         {
-                            TextFormat format = note.GetTextFormatAtIndex(0) as TextFormat;
+                            TextFormat format = note.GetTextFormat() as TextFormat;
                             if (format != null)
                             {
                                 format.TypeFaceName = font;
                                 format.CharHeight = height;
-                                note.SetTextFormatAtIndex(0, format);
+                                note.SetTextFormat(0, format);
+                                try { note.SetTextFormatAtIndex(0, format); } catch { }
                             }
                         }
                         catch (Exception ex) { Log("note font override failed: " + ex.Message); }
@@ -3769,6 +3770,8 @@ namespace DshSolidWorks
                     try { header.set_CellTextHorizontalJustification(r, c, (int)swTextJustification_e.swTextJustificationCenter); } catch { }
                     try { header.set_CellTextVerticalJustification(r, c, (int)swVerticalJustification_e.swVerticalJustificationMiddle); } catch { }
                 }
+            try { header.SetCellTextOrientation(0, 0, false, false, (int)swTableCellOrientation_e.swTableCellOrientation_Down); } catch { }
+            try { header.SetCellTextOrientation(0, 3, false, false, (int)swTableCellOrientation_e.swTableCellOrientation_Down); } catch { }
             return new Dictionary<string, object>
             {
                 { "ok", true },

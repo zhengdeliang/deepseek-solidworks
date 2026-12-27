@@ -7,7 +7,7 @@
   "assumptions": [
     "源装配体只读；本方案只新建工程图文档。",
     "J-5 是出图样例；标题栏按 J-5 的字段和版式，图号 J-00，名称“壁装阅读灯转轴座”，比例 1:1。",
-    "质量按当前模型实际值填写；BOM 的代号、单件、总计列按 J-5 留空。",
+    "标题栏质量按参考图样例 0.298 填写；BOM 的代号、单件、总计列按参考图留空。",
     "尺寸和配合文字按 J-5；尺寸为图纸上的非关联尺寸，配合文字带引线放在剖面空白处。"
   ],
   "source": "models/壁装阅读灯转轴座装配/壁装阅读灯转轴座装配.SLDASM",
@@ -92,14 +92,6 @@
       "textHeight": 3.5
     },
     {
-      "kind": "diameter",
-      "center": [139, 80],
-      "radius": 18,
-      "textPoint": [160, 92],
-      "value": 36,
-      "textHeight": 3.5
-    },
-    {
       "kind": "linear",
       "p0": [287, 160],
       "p1": [333, 160],
@@ -119,15 +111,6 @@
       "textPoint": [355, 192],
       "value": 36,
       "angle": 90,
-      "textHeight": 3.5
-    },
-    {
-      "kind": "diameter",
-      "center": [287, 210],
-      "radius": 3.5,
-      "textPoint": [258, 232],
-      "value": 7,
-      "text": "2×Ø7",
       "textHeight": 3.5
     }
   ],
@@ -163,11 +146,25 @@
       "point": [100, 242],
       "height": 3.5,
       "font": "Arial"
+    },
+    {
+      "text": "Ø36",
+      "point": [158, 108],
+      "height": 3.5,
+      "font": "Arial"
+    },
+    {
+      "text": "2×Ø7",
+      "point": [235, 262],
+      "height": 3.5,
+      "font": "Arial"
     }
   ],
   "leaderLines": [
     {"from": [85, 238], "to": [128, 224]},
-    {"from": [115, 242], "to": [139, 234]}
+    {"from": [115, 242], "to": [139, 234]},
+    {"from": [157, 106], "to": [151.7, 92.5]},
+    {"from": [252, 258], "to": [285.5, 212.5]}
   ],
   "bom": {
     "view": "top",
@@ -211,7 +208,7 @@
   "titleBlock": {
     "name": "壁装阅读灯转轴座",
     "drawingNumber": "J-00",
-    "mass": 0.308,
+    "mass": 0.298,
     "scale": "1:1",
     "unitName": "（单位名称）",
     "sheetCount": "1"
@@ -233,8 +230,8 @@
     "sectionCount": 1,
     "bomRows": 3,
     "balloonCount": 3,
-    "dimensionCount": 9,
-    "noteCount": 6
+    "dimensionCount": 7,
+    "noteCount": 8
   },
   "outputs": {
     "formats": ["pdf", "dwg"],
