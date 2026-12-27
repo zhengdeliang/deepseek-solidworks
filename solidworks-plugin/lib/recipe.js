@@ -1094,11 +1094,21 @@ function validateDrawing(raw, ctx) {
   const bom = validateDrawingBom(raw.bom, viewIds, ctx);
   if (!isRecord(raw.balloons)) ctx.error('balloons', '必须是对象');
   else {
-    checkKeys(raw.balloons, ['view'], 'balloons', ctx);
+    checkKeys(raw.balloons, ['view', 'positions'], 'balloons', ctx);
     if (!viewIds.has(raw.balloons.view)) ctx.error('balloons.view', '必须是已声明的视图 id');
+    if (raw.balloons.positions !== undefined) {
+      if (!isRecord(raw.balloons.positions)) ctx.error('balloons.positions', '必须是对象');
+      else {
+        for (const [key, value] of Object.entries(raw.balloons.positions)) {
+          if (!/^\d+$/.test(key)) ctx.error(`balloons.positions.${key}`, '键必须是序号数字');
+          point2(value, `balloons.positions.${key}`, ctx);
+        }
+      }
+    }
   }
   const titleBlock = validateDrawingTitleBlock(raw.titleBlock, ctx);
   const centerlines = validateDrawingCenterlines(raw.centerlines, ctx);
+  const leaderLines = validateDrawingCenterlines(raw.leaderLines, ctx);
   let projectionSymbol = null;
   if (raw.projectionSymbol !== undefined) {
     if (!isRecord(raw.projectionSymbol)) ctx.error('projectionSymbol', '必须是对象');
@@ -1115,10 +1125,16 @@ function validateDrawing(raw, ctx) {
     dimensions,
     notes,
     bom,
-    balloons: { view: raw.balloons?.view || '' },
+    balloons: {
+      view: raw.balloons?.view || '',
+      positions: raw.balloons?.positions && isRecord(raw.balloons.positions)
+        ? Object.fromEntries(Object.entries(raw.balloons.positions).map(([key, value]) => [key, point2(value, `balloons.positions.${key}`, ctx)]))
+        : {},
+    },
     titleBlock,
     projectionSymbol,
     centerlines,
+    leaderLines,
   };
 }
 
@@ -1415,7 +1431,7 @@ export function parseRecipe(raw, options = {}) {
   const allowedTop = [
     'schema', 'type', 'name', 'units', 'summary', 'assumptions', 'parameters',
     'planes', 'features', 'components', 'mates', 'checks', 'outputs',
-    'source', 'template', 'views', 'sections', 'dimensions', 'notes', 'bom', 'balloons', 'titleBlock', 'projectionSymbol', 'centerlines',
+    'source', 'template', 'views', 'sections', 'dimensions', 'notes', 'bom', 'balloons', 'titleBlock', 'projectionSymbol', 'centerlines', 'leaderLines',
   ];
   checkKeys(raw, allowedTop, '', ctx);
   if (raw.schema !== 1) ctx.error('schema', '必须是 1');

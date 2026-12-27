@@ -453,6 +453,7 @@ export function apply(ctx, config = {}) {
           await helper.request('add_drawing_balloons', {
             buildId,
             view: plan.normalized.balloons.view,
+            positions: plan.normalized.balloons.positions,
           }, { timeoutMs: 180000 });
           if (plan.normalized.titleBlock) {
             await helper.request('edit_drawing_title_block', {
@@ -480,6 +481,12 @@ export function apply(ctx, config = {}) {
             await helper.request('add_drawing_centerlines', {
               buildId,
               items: plan.normalized.centerlines,
+            }, { timeoutMs: 120000 });
+          }
+          if (plan.normalized.leaderLines.length > 0) {
+            await helper.request('add_drawing_leader_lines', {
+              buildId,
+              items: plan.normalized.leaderLines,
             }, { timeoutMs: 120000 });
           }
         } else if (kind === 'assembly') {

@@ -322,7 +322,7 @@ test('wall lamp assembly drawing recipe parses and checks', () => {
   assert.equal(parsed.normalized.dimensions.length, 9);
   assert.equal(parsed.normalized.notes.length, 6);
   assert.equal(parsed.normalized.bom.rows.length, 3);
-  assert.equal(parsed.normalized.centerlines.length, 8);
+  assert.equal(parsed.normalized.centerlines.length, 7);
   assert.equal(parsed.normalized.titleBlock.drawingNumber, 'J-00');
   assert.deepEqual(parsed.normalized.outputs.formats, ['pdf', 'dwg']);
   assert.match(parsed.summary, /工程图/);

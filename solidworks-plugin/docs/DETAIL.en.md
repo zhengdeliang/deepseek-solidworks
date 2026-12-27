@@ -34,7 +34,7 @@ Unless you specify a name, the part name, output file names, and SolidWorks feat
 - Does not modify existing models or reuse their features.
 - Assemblies: only top-level existing `.SLDPRT` files and coincident/concentric/distance mates; no subassemblies, flexible components, BOM, exploded views, interference or motion/contact. Assemblies do not automatically produce drawings; use a separate drawing recipe. Assembly PDF/STL export is deferred.
 - Drawings: one sheet and one assembly; no multi-sheet, subassembly, automatic view arrangement, automatic model dimensions, or persisted manual layout. Dimensions and notes are placed at recipe sheet coordinates. Fit callouts are plain notes without leaders at present; BOM names/materials/empty cells are table overrides.
-- Centerlines and symmetry lines are drawn from recipe sheet coordinates; the native BOM header is one row, so the J-5 two-row 单重/总重/质量 header is an overlaid header table.
+- Centerlines and symmetry lines are drawn from recipe sheet coordinates; the native BOM header is one row, so the J-5 two-row 单件/总计/质量 header is an overlaid header table.
 - No point-cloud import or automatic measurement from images. The current DeepSeek conversation reads the image; uncertain dimensions, mates and part mappings become assumptions that you confirm before modeling or assembly.
 - SolidWorks must run on an interactive desktop. A blocking dialog can stall automation; the tool reports a timeout and asks you to clear the dialog first.
 

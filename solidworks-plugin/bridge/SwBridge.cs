@@ -2097,6 +2097,7 @@ namespace DshSolidWorks
             try
             {
                 ApplyTeacherDrawingSettings(doc);
+                RelabelTemplateMass(doc);
                 Directory.CreateDirectory(Path.GetDirectoryName(outputTemplate));
                 int errors = 0, warnings = 0;
                 bool saved = ((IModelDocExtension)doc.Extension).SaveAs3(outputTemplate, 0,
@@ -2109,6 +2110,33 @@ namespace DshSolidWorks
                 { "sourceTemplate", sourceTemplate },
                 { "outputTemplate", outputTemplate }
             };
+        }
+
+        private void RelabelTemplateMass(IModelDoc2 doc)
+        {
+            IDrawingDoc drawing = doc as IDrawingDoc;
+            if (drawing == null) return;
+            try
+            {
+                drawing.EditTemplate();
+                try
+                {
+                    doc.ClearSelection2(true);
+                    doc.Extension.SelectAll();
+                    ISelectionMgr selection = doc.SelectionManager as ISelectionMgr;
+                    int count = selection == null ? 0 : selection.GetSelectedObjectCount2(0);
+                    for (int i = 0; i < count; i++)
+                    {
+                        INote note = selection.GetSelectedObject6(i, 0) as INote;
+                        if (note == null) continue;
+                        string text = "";
+                        try { text = note.GetText().Trim(); } catch { }
+                        if (text == "重量") { try { note.SetText("质量"); } catch { } }
+                    }
+                }
+                finally { drawing.EditSheet(); }
+            }
+            catch { }
         }
 
         private void ApplyTeacherDrawingSettings(IModelDoc2 doc)
@@ -2515,6 +2543,47 @@ namespace DshSolidWorks
                 object[] items = created as object[];
                 if (items != null) count = items.Length;
                 else if (created != null) count = 1;
+                object rawPositions = Field(p, "positions");
+                if (rawPositions is Dictionary<string, object> && count > 0)
+                {
+                    Dictionary<string, object> positions = Dict(rawPositions, "positions");
+                    try
+                    {
+                        if (items != null)
+                        {
+                            foreach (object raw in items)
+                            {
+                                INote note = raw as INote;
+                                if (note == null)
+                                {
+                                    Annotation annotation = raw as Annotation;
+                                    if (annotation != null) note = annotation.GetSpecificAnnotation() as INote;
+                                }
+                                if (note == null) continue;
+                                string text = "";
+                                try { text = note.GetText().Trim(); } catch { continue; }
+                                if (!positions.ContainsKey(text)) continue;
+                                double[] pos = Point2(positions[text], "balloon position");
+                                try { note.SetTextPoint(pos[0] / MmPerM, pos[1] / MmPerM, 0); } catch { }
+                            }
+                        }
+                        IModelDocExtension ext = b.Doc.Extension as IModelDocExtension;
+                        int annotationCount = ext == null ? 0 : ext.GetAnnotationCount();
+                        for (int i = 0; i < annotationCount && i < 400; i++)
+                        {
+                            Annotation annotation = ext.IGetAnnotations(i) as Annotation;
+                            if (annotation == null) continue;
+                            INote note = annotation.GetSpecificAnnotation() as INote;
+                            if (note == null) continue;
+                            string text = "";
+                            try { text = note.GetText().Trim(); } catch { continue; }
+                            if (!positions.ContainsKey(text)) continue;
+                            double[] pos = Point2(positions[text], "balloon position");
+                            try { note.SetTextPoint(pos[0] / MmPerM, pos[1] / MmPerM, 0); } catch { }
+                        }
+                    }
+                    catch (Exception ex) { Log("balloon reposition failed: " + ex.Message); }
+                }
                 b.BalloonCount += count;
                 return new Dictionary<string, object>
                 {
@@ -2713,6 +2782,120 @@ namespace DshSolidWorks
             {
                 CollectSketchTexts(child, depth + 1, result);
                 child = child.GetNextSubFeature() as IFeature;
+            }
+        }
+
+        public object InspectTitleBlockLines(Dictionary<string, object> p)
+        {
+            string buildId = Str(p, "buildId", "");
+            BuildState b;
+            if (!builds.TryGetValue(buildId, out b)) throw new BridgeError("NO_BUILD", "找不到工程图批次。");
+            Activate(b);
+            IDrawingDoc drawing = b.Doc as IDrawingDoc;
+            if (drawing == null) throw new BridgeError("NO_DRAWING", "工程图文档不可用。");
+            List<object> lines = new List<object>();
+            drawing.EditTemplate();
+            try
+            {
+                IFeature sheet = b.Doc.FirstFeature() as IFeature;
+                while (sheet != null)
+                {
+                    if (sheet.GetTypeName2() == "DrSheet")
+                    {
+                        IFeature template = sheet.GetFirstSubFeature() as IFeature;
+                        while (template != null)
+                        {
+                            if (template.GetTypeName2() == "DrTemplate")
+                            {
+                                IFeature sketchFeature = template.GetFirstSubFeature() as IFeature;
+                                while (sketchFeature != null)
+                                {
+                                    if (sketchFeature.GetTypeName2() == "ProfileFeature")
+                                    {
+                                        try
+                                        {
+                                            ISketch sketch = sketchFeature.GetSpecificFeature2() as ISketch;
+                                            object[] segments = sketch == null ? null : sketch.GetSketchSegments() as object[];
+                                            if (segments != null)
+                                            {
+                                                foreach (object raw in segments)
+                                                {
+                                                    ISketchLine line = raw as ISketchLine;
+                                                    if (line == null) continue;
+                                                    SketchPoint a = line.GetStartPoint2() as SketchPoint;
+                                                    SketchPoint c = line.GetEndPoint2() as SketchPoint;
+                                                    if (a == null || c == null) continue;
+                                                    double x1 = a.X / MmPerM, y1 = a.Y / MmPerM;
+                                                    double x2 = c.X / MmPerM, y2 = c.Y / MmPerM;
+                                                    if (Math.Max(x1, x2) < 250 || Math.Max(y1, y2) > 80) continue;
+                                                    lines.Add(new Dictionary<string, object>
+                                                    {
+                                                        { "x1", Round(x1, 3) }, { "y1", Round(y1, 3) },
+                                                        { "x2", Round(x2, 3) }, { "y2", Round(y2, 3) },
+                                                        { "construction", ((ISketchSegment)line).ConstructionGeometry }
+                                                    });
+                                                }
+                                            }
+                                        }
+                                        catch { }
+                                    }
+                                    sketchFeature = sketchFeature.GetNextSubFeature() as IFeature;
+                                }
+                            }
+                            template = template.GetNextSubFeature() as IFeature;
+                        }
+                    }
+                    sheet = sheet.GetNextFeature() as IFeature;
+                }
+                try
+                {
+                    object[] definitions = drawing.GetBlockDefinitions() as object[];
+                    if (definitions != null)
+                    {
+                        foreach (object raw in definitions)
+                        {
+                            IBlockDefinition definition = raw as IBlockDefinition;
+                            if (definition == null) continue;
+                            CollectTitleBlockSketchLines(definition.GetSketch(), lines);
+                        }
+                    }
+                }
+                catch { }
+                try
+                {
+                    ISheet currentSheet = drawing.GetCurrentSheet() as ISheet;
+                    ISketch templateSketch = currentSheet == null ? null : currentSheet.GetTemplateSketch() as ISketch;
+                    CollectTitleBlockSketchLines(templateSketch, lines);
+                }
+                catch { }
+            }
+            finally
+            {
+                try { drawing.EditSheet(); } catch { }
+            }
+            return new Dictionary<string, object> { { "lines", lines.ToArray() }, { "count", lines.Count } };
+        }
+
+        private void CollectTitleBlockSketchLines(ISketch sketch, List<object> lines)
+        {
+            if (sketch == null) return;
+            object[] segments = sketch.GetSketchSegments() as object[];
+            if (segments == null) return;
+            foreach (object raw in segments)
+            {
+                ISketchLine line = raw as ISketchLine;
+                if (line == null) continue;
+                SketchPoint a = line.GetStartPoint2() as SketchPoint;
+                SketchPoint c = line.GetEndPoint2() as SketchPoint;
+                if (a == null || c == null) continue;
+                double x1 = a.X / MmPerM, y1 = a.Y / MmPerM;
+                double x2 = c.X / MmPerM, y2 = c.Y / MmPerM;
+                if (Math.Max(x1, x2) < 250 || Math.Max(y1, y2) > 80) continue;
+                lines.Add(new Dictionary<string, object>
+                {
+                    { "x1", Round(x1, 3) }, { "y1", Round(y1, 3) },
+                    { "x2", Round(x2, 3) }, { "y2", Round(y2, 3) }
+                });
             }
         }
 
@@ -2977,6 +3160,13 @@ namespace DshSolidWorks
             double[] namePos = null;
             bool nameSet = false;
             bool codeSet = false;
+            INote nameNote = null;
+            INote codeNote = null;
+            INote weightNote = null;
+            INote scaleNote = null;
+            INote sheetCountNote = null;
+            INote stageNote = null;
+            double[] stagePos = null;
             drawing.EditTemplate();
             try
             {
@@ -2994,6 +3184,7 @@ namespace DshSolidWorks
                     if (text.Contains("（图样名称）"))
                     {
                         namePos = point;
+                        nameNote = note;
                         try { nameSet = note.SetText(name); } catch { }
                         if (!nameSet) { try { note.Visible = false; } catch { } }
                         changed.Add("name");
@@ -3001,6 +3192,7 @@ namespace DshSolidWorks
                     else if (text.StartsWith("（图样代号）"))
                     {
                         codePos = point;
+                        codeNote = note;
                         try
                         {
                             note.PropertyLinkedText = drawingNumber;
@@ -3020,15 +3212,23 @@ namespace DshSolidWorks
                     else if (text.Contains("共") && text.Contains("张") && text.Contains("第"))
                     {
                         try { note.SetText("共 " + sheetCount + " 张 第 1 张"); } catch { }
+                        sheetCountNote = note;
                         changed.Add("sheetCount");
                     }
                     else if (text.Trim() == "段落标记")
                     {
                         try { note.SetText("阶段标记"); } catch { }
+                        stageNote = note;
+                        stagePos = point;
                         changed.Add("stageLabel");
                     }
-                    else if (text.Trim() == "重量") { weightPos = point; }
-                    else if (text.Trim() == "比例") { scalePos = point; }
+                    else if (text.Trim() == "重量" || text.Trim() == "质量")
+                    {
+                        weightPos = point;
+                        weightNote = note;
+                        try { note.SetText("质量"); } catch { }
+                    }
+                    else if (text.Trim() == "比例") { scalePos = point; scaleNote = note; }
                     else if (text.Contains("（单位名称）")) { unitName = text; }
                 }
                 b.Doc.ClearSelection2(true);
@@ -3037,13 +3237,35 @@ namespace DshSolidWorks
             {
                 try { drawing.EditSheet(); } catch { }
             }
-            if (!nameSet && namePos != null) AddDrawingText(drawing, name, namePos, 5.0);
-            if (codePos != null && !codeSet) AddDrawingText(drawing, drawingNumber, codePos, 5.0);
-            if (namePos != null) AddDrawingText(drawing, unitName, new double[] { 390.0 / MmPerM, 48.0 / MmPerM }, 3.5);
+            if (!nameSet && namePos != null)
+            {
+                nameNote = AddDrawingText(drawing, name, namePos, 5.0);
+            }
+            if (codePos != null && !codeSet)
+            {
+                codeNote = AddDrawingText(drawing, drawingNumber, codePos, 5.0);
+            }
+            if (namePos != null)
+            {
+                INote unitNote = AddDrawingText(drawing, unitName, new double[] { 381.2 / MmPerM, 51.9 / MmPerM }, 3.5);
+                CenterNote(unitNote, 381.2, 51.9);
+            }
+            CenterNote(nameNote, 381.2, 32.7);
+            CenterNote(codeNote, 381.2, 17.0);
+            if (weightNote != null) { CenterNote(weightNote, 343.92, 30.82); SetNoteHeight(weightNote, 3.5); }
+            if (scaleNote != null) { CenterNote(scaleNote, 356.24, 30.82); SetNoteHeight(scaleNote, 3.5); }
+            if (sheetCountNote != null) { CenterNote(sheetCountNote, 323.25, 12.71); SetNoteHeight(sheetCountNote, 2.5); }
+            if (stageNote != null && stagePos != null) { CenterNote(stageNote, stagePos[0] * MmPerM, stagePos[1] * MmPerM); SetNoteHeight(stageNote, 2.5); }
             if (weightPos != null && !string.IsNullOrEmpty(massText))
-                AddDrawingText(drawing, massText, new double[] { weightPos[0], weightPos[1] - 10.5 / MmPerM }, 3.5);
+            {
+                INote massNote = AddDrawingText(drawing, massText, new double[] { weightPos[0], weightPos[1] - 10.5 / MmPerM }, 3.5);
+                CenterNote(massNote, 343.92, 20.32);
+            }
             if (scalePos != null)
-                AddDrawingText(drawing, scale, new double[] { scalePos[0], scalePos[1] - 10.5 / MmPerM }, 3.5);
+            {
+                INote scaleValueNote = AddDrawingText(drawing, scale, new double[] { scalePos[0], scalePos[1] - 10.5 / MmPerM }, 3.5);
+                CenterNote(scaleValueNote, 356.24, 20.32);
+            }
             try { b.Doc.ForceRebuild3(false); } catch { }
             return new Dictionary<string, object>
             {
@@ -3073,6 +3295,27 @@ namespace DshSolidWorks
                 return drawing.CreateText2(text, pointMeters[0], pointMeters[1], 0, heightMm / MmPerM, 0) as INote;
             }
             catch { return null; }
+        }
+
+        private void CenterNote(INote note, double xMm, double yMm)
+        {
+            if (note == null) return;
+            try { note.SetTextJustification((int)swTextJustification_e.swTextJustificationCenter); } catch { }
+            try { note.SetTextVerticalJustification((int)swVerticalJustification_e.swVerticalJustificationMiddle); } catch { }
+            try { note.SetTextPoint(xMm / MmPerM, yMm / MmPerM, 0); } catch { }
+        }
+
+        private void SetNoteHeight(INote note, double heightMm)
+        {
+            if (note == null) return;
+            try
+            {
+                TextFormat format = note.GetTextFormat() as TextFormat;
+                if (format == null) return;
+                format.CharHeight = heightMm / MmPerM;
+                note.SetTextFormat(0, format);
+            }
+            catch { }
         }
 
         public object SetDrawingBomData(Dictionary<string, object> p)
@@ -3407,6 +3650,49 @@ namespace DshSolidWorks
             return new Dictionary<string, object> { { "count", items.Length }, { "ok", true } };
         }
 
+        public object AddDrawingLeaderLines(Dictionary<string, object> p)
+        {
+            string buildId = Str(p, "buildId", "");
+            BuildState b;
+            if (!builds.TryGetValue(buildId, out b)) throw new BridgeError("NO_BUILD", "找不到工程图批次。");
+            if (b.Kind != "drawing") throw new BridgeError("BAD_REQUEST", "只有工程图批次可以加引线。");
+            Activate(b);
+            IDrawingDoc drawing = b.Doc as IDrawingDoc;
+            if (drawing == null) throw new BridgeError("NO_DRAWING", "工程图文档不可用。");
+            object[] items = Field(p, "items") == null ? new object[0] : AsArray(Field(p, "items"), "items");
+            try
+            {
+                b.Doc.ClearSelection2(true);
+                ISheet sheet = drawing.GetCurrentSheet() as ISheet;
+                if (sheet != null) drawing.ActivateSheet(sheet.GetName());
+                b.Doc.SketchManager.InsertSketch(true);
+                b.Doc.SketchManager.AddToDB = true;
+                foreach (object rawItem in items)
+                {
+                    Dictionary<string, object> item = Dict(rawItem, "leader line");
+                    double[] from = Point2(Field(item, "from"), "from");
+                    double[] to = Point2(Field(item, "to"), "to");
+                    double x1 = from[0] / MmPerM, y1 = from[1] / MmPerM;
+                    double x2 = to[0] / MmPerM, y2 = to[1] / MmPerM;
+                    b.Doc.SketchManager.CreateLine(x1, y1, 0, x2, y2, 0);
+                    double dx = x2 - x1, dy = y2 - y1;
+                    double length = Math.Sqrt(dx * dx + dy * dy);
+                    if (length > 1e-6)
+                    {
+                        double ux = dx / length, uy = dy / length;
+                        double px = -uy, py = ux;
+                        double ax = x2 - ux * 0.0022, ay = y2 - uy * 0.0022;
+                        b.Doc.SketchManager.CreateLine(x2, y2, 0, ax + px * 0.00065, ay + py * 0.00065, 0);
+                        b.Doc.SketchManager.CreateLine(x2, y2, 0, ax - px * 0.00065, ay - py * 0.00065, 0);
+                    }
+                }
+                b.Doc.SketchManager.AddToDB = false;
+                b.Doc.SketchManager.InsertSketch(true);
+            }
+            catch (Exception ex) { throw new BridgeError("LEADER_FAILED", "绘制引线失败：" + ex.Message); }
+            return new Dictionary<string, object> { { "count", items.Length }, { "ok", true } };
+        }
+
         public object FormatDrawingBomHeader(Dictionary<string, object> p)
         {
             string buildId = Str(p, "buildId", "");
@@ -3465,8 +3751,8 @@ namespace DshSolidWorks
             header.MergeCells(1, 5, 1, 6);
             string[] labels = { "序号", "代号", "名称", "数量", "材料" };
             for (int c = 0; c < labels.Length; c++) header.set_Text(0, c, labels[c]);
-            header.set_Text(0, 5, "单重");
-            header.set_Text(0, 6, "总重");
+            header.set_Text(0, 5, "单件");
+            header.set_Text(0, 6, "总计");
             header.set_Text(1, 5, "质量");
             header.set_Text(0, 7, "备注");
             if (tableFormat != null)
@@ -3477,6 +3763,12 @@ namespace DshSolidWorks
                         try { header.SetCellTextFormat(r, c, false, tableFormat); } catch { }
                     }
             }
+            for (int r = 0; r < 2; r++)
+                for (int c = 0; c < 8; c++)
+                {
+                    try { header.set_CellTextHorizontalJustification(r, c, (int)swTextJustification_e.swTextJustificationCenter); } catch { }
+                    try { header.set_CellTextVerticalJustification(r, c, (int)swVerticalJustification_e.swVerticalJustificationMiddle); } catch { }
+                }
             return new Dictionary<string, object>
             {
                 { "ok", true },
@@ -4465,6 +4757,7 @@ namespace DshSolidWorks
             if (method == "add_drawing_balloons") return AddDrawingBalloons(p);
             if (method == "inspect_drawing_aux") return InspectDrawingAux(p);
             if (method == "inspect_sheet_format") return InspectSheetFormat(p);
+            if (method == "inspect_title_block_lines") return InspectTitleBlockLines(p);
             if (method == "edit_drawing_title_block") return EditDrawingTitleBlock(p);
             if (method == "set_drawing_bom_data") return SetDrawingBomData(p);
             if (method == "insert_drawing_dimensions") return InsertDrawingDimensions(p);
@@ -4473,6 +4766,7 @@ namespace DshSolidWorks
             if (method == "set_part_material") return SetPartMaterial(p);
             if (method == "add_drawing_projection_symbol") return AddDrawingProjectionSymbol(p);
             if (method == "add_drawing_centerlines") return AddDrawingCenterlines(p);
+            if (method == "add_drawing_leader_lines") return AddDrawingLeaderLines(p);
             if (method == "set_drawing_bom_header") return SetDrawingBomHeader(p);
             if (method == "format_drawing_bom_header") return FormatDrawingBomHeader(p);
             if (method == "finish_build") return FinishBuild(p);
