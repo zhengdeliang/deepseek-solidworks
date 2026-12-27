@@ -97,7 +97,7 @@
 
 ## 工程图配方（第四版）
 
-`type: "drawing"` 的配方只读取已存在的 `.SLDASM`，新建一份工程图，不新建或修改零件/装配体。顶层用 `source`、`template`、`views`、`sections`、`dimensions`、`notes`、`bom`、`balloons`、`titleBlock`，可选 `projectionSymbol`：
+`type: "drawing"` 的配方只读取已存在的 `.SLDASM`，新建一份工程图，不新建或修改零件/装配体。顶层用 `source`、`template`、`views`、`sections`、`dimensions`、`notes`、`bom`、`balloons`、`titleBlock`，可选 `projectionSymbol`、`centerlines`：
 
 ```json
 {
@@ -124,12 +124,16 @@
   "bom": {
     "view": "top",
     "tableTemplate": "solidworks-plugin/templates/GB_BOM_GB.sldbomtbt",
-    "position": [225, 130],
+    "position": [225, 96],
     "rows": [{"code": " ", "name": "灯臂插轴", "material": "1060 铝合金", "unitMass": " ", "totalMass": " ", "remark": ""}]
   },
   "balloons": {"view": "section"},
   "titleBlock": {"name": "壁装阅读灯转轴座", "drawingNumber": "J-00", "mass": 0.308, "scale": "1:1", "unitName": "（单位名称）", "sheetCount": "1"},
   "projectionSymbol": {"center": [390, 9]},
+  "centerlines": [
+    {"from": [36, 80], "to": [166, 80]},
+    {"from": [139, 52], "to": [139, 108]}
+  ],
   "checks": {"viewCount": 3, "sectionCount": 1, "bomRows": 3, "balloonCount": 3, "dimensionCount": 9, "noteCount": 6},
   "outputs": {"formats": ["pdf", "dwg"], "overwrite": false}
 }
@@ -141,9 +145,11 @@
 - `dimensions` 支持 `linear` 和 `diameter`。线性给 `p0/p1`（尺寸线两端）、`p3/p4`（尺寸界线参考点）、`textPoint`、`value`、`angle`（度）和 `textHeight`；直径给 `center`、`radius`、`textPoint`、`value`、`textHeight`。`text` 可覆盖显示文字（例如 `2×Ø7`）。尺寸是图纸上的非关联尺寸，由配方值决定，不读取模型自动尺寸。
 - `notes` 是普通注释；`point` 用图纸坐标。`font` 可以给该条注释单独指定字体（例如配合文字用 `Arial` 显示 `Ø`）；不写时用文档的注释字体。
 - `bom` 必须给 `view`、`tableTemplate`、`position` 和 `rows`；行顺序按 J-5 样例是表头在下、序号从下到上，所以在 `rows` 里按 BOM 序号 3→2→1 写。`code`/`unitMass`/`totalMass` 用单个空格可以留空。
+- BOM 的数据行仍由 SolidWorks 材料明细表生成；本版的数据表头只支持一行，所以按 J-5 在 BOM 上方叠加一个两行自定义表头（`单重`/`总重` 在 `质量` 上方），并清空原生表头文字。BOM 的代号/单重/总重按 J-5 留空。
 - `balloons.view` 是序号所在的视图；`sw_build` 用 SolidWorks 自动序号，按 BOM 序号编号。
 - `titleBlock` 的 `mass` 是 kg；`unitName` 缺省为“（单位名称）”，`sheetCount` 缺省为“1”。标题栏的名称/图号/重量/比例/张数会被覆盖；旧的文件名链接会断开。
 - `projectionSymbol.center` 可选；在本版默认 A3 标题栏右下角画第一角投影符号。模板、标题栏来源和许可见 `templates/README.md`。
+- `centerlines` 是中心线/对称线数组，每条给图纸坐标 `from`、`to`；用中心线线型画在图纸上。视图没有自动中心线时由它补齐（如轴、孔的十字中心线和对称线）。
 - 工程图检查用 `viewCount`、`sectionCount`、`bomRows`、`balloonCount`、`dimensionCount`、`noteCount`，至少给一项；全部通过才允许导出。
 - 当前不支持多页、子装配、自动排列视图、自动加模型尺寸、手动拖拽后的持久化布局；配合文字是普通注释，不带引线。
 

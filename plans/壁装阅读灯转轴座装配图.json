@@ -32,7 +32,7 @@
       "parent": "top",
       "label": "A",
       "position": [100, 210],
-      "sectionLine": [20, 80, 180, 80]
+      "sectionLine": [180, 80, 20, 80]
     }
   ],
   "dimensions": [
@@ -168,7 +168,7 @@
   "bom": {
     "view": "top",
     "tableTemplate": "solidworks-plugin/templates/GB_BOM_GB.sldbomtbt",
-    "position": [225, 130],
+    "position": [225, 96],
     "rows": [
       {
         "code": " ",
@@ -210,6 +210,16 @@
   "projectionSymbol": {
     "center": [390, 9]
   },
+  "centerlines": [
+    {"from": [36, 80], "to": [166, 80]},
+    {"from": [139, 52], "to": [139, 108]},
+    {"from": [139, 168], "to": [139, 264]},
+    {"from": [310, 168], "to": [310, 264]},
+    {"from": [280, 210], "to": [294, 210]},
+    {"from": [287, 203], "to": [287, 217]},
+    {"from": [326, 210], "to": [340, 210]},
+    {"from": [333, 203], "to": [333, 217]}
+  ],
   "checks": {
     "viewCount": 3,
     "sectionCount": 1,

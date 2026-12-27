@@ -466,10 +466,20 @@ export function apply(ctx, config = {}) {
               rows: plan.normalized.bom.rows,
             }, { timeoutMs: 60000 });
           }
+          await helper.request('format_drawing_bom_header', {
+            buildId,
+            position: plan.normalized.bom.position,
+          }, { timeoutMs: 120000 });
           if (plan.normalized.projectionSymbol) {
             await helper.request('add_drawing_projection_symbol', {
               buildId,
               center: plan.normalized.projectionSymbol.center,
+            }, { timeoutMs: 120000 });
+          }
+          if (plan.normalized.centerlines.length > 0) {
+            await helper.request('add_drawing_centerlines', {
+              buildId,
+              items: plan.normalized.centerlines,
             }, { timeoutMs: 120000 });
           }
         } else if (kind === 'assembly') {

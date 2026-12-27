@@ -2395,6 +2395,32 @@ namespace DshSolidWorks
                     }
                 }
                 catch (Exception ex) { Log("BOM column property inspect failed: " + ex.Message); }
+                List<double> columnWidths = new List<double>();
+                List<double> rowHeights = new List<double>();
+                List<string> columnTitles = new List<string>();
+                List<string[]> rowTexts = new List<string[]>();
+                try
+                {
+                    ITableAnnotation tableAnnotation = table as ITableAnnotation;
+                    if (tableAnnotation != null)
+                    {
+                        int columns = tableAnnotation.ColumnCount;
+                        int rows = tableAnnotation.RowCount;
+                        for (int i = 0; i < columns; i++)
+                        {
+                            columnWidths.Add(tableAnnotation.GetColumnWidth(i));
+                            columnTitles.Add(tableAnnotation.GetColumnTitle(i));
+                        }
+                        for (int i = 0; i < rows; i++) rowHeights.Add(tableAnnotation.GetRowHeight(i));
+                        for (int r = 0; r < rows; r++)
+                        {
+                            string[] cells = new string[columns];
+                            for (int c = 0; c < columns; c++) cells[c] = tableAnnotation.get_Text(r, c);
+                            rowTexts.Add(cells);
+                        }
+                    }
+                }
+                catch (Exception ex) { Log("BOM geometry inspect failed: " + ex.Message); }
                 b.BomRows = rowCount;
                 return new Dictionary<string, object>
                 {
@@ -2402,11 +2428,49 @@ namespace DshSolidWorks
                     { "rowCount", rowCount },
                     { "totalRowCount", totalRowCount },
                     { "columnProperties", properties.ToArray() },
+                    { "columnWidths", columnWidths.ToArray() },
+                    { "columnTitles", columnTitles.ToArray() },
+                    { "rowHeights", rowHeights.ToArray() },
+                    { "rowTexts", rowTexts.ToArray() },
                     { "position", position }
                 };
             }
             catch (BridgeError) { throw; }
             catch (Exception ex) { throw new BridgeError("BOM_FAILED", "插入 BOM 失败：" + ex.Message); }
+        }
+
+        public object SetDrawingBomHeader(Dictionary<string, object> p)
+        {
+            string buildId = Str(p, "buildId", "");
+            BuildState b;
+            if (!builds.TryGetValue(buildId, out b)) throw new BridgeError("NO_BUILD", "找不到工程图批次。");
+            if (b.Kind != "drawing") throw new BridgeError("BAD_REQUEST", "只有工程图批次可以改 BOM 表头。");
+            Activate(b);
+            ITableAnnotation table = b.BomTable as ITableAnnotation;
+            if (table == null) throw new BridgeError("BOM_FAILED", "没有 BOM 表。");
+            int beforeStyle = 0, beforeCount = 0, beforeRows = 0, beforeTotalRows = 0;
+            try { beforeStyle = table.GetHeaderStyle(); } catch { }
+            try { beforeCount = table.GetHeaderCount(); } catch { }
+            try { beforeRows = table.RowCount; } catch { }
+            try { beforeTotalRows = table.TotalRowCount; } catch { }
+            int targetCount = (int)Num(p, "headerCount", 2);
+            bool ok = false;
+            try { ok = table.SetHeader(beforeStyle, targetCount); } catch (Exception ex) { throw new BridgeError("BOM_HEADER_FAILED", "设置 BOM 表头失败：" + ex.Message); }
+            int afterCount = 0, afterRows = 0, afterTotalRows = 0;
+            try { afterCount = table.GetHeaderCount(); } catch { }
+            try { afterRows = table.RowCount; } catch { }
+            try { afterTotalRows = table.TotalRowCount; } catch { }
+            return new Dictionary<string, object>
+            {
+                { "ok", ok },
+                { "beforeStyle", beforeStyle },
+                { "beforeHeaderCount", beforeCount },
+                { "beforeRowCount", beforeRows },
+                { "beforeTotalRowCount", beforeTotalRows },
+                { "afterHeaderCount", afterCount },
+                { "afterRowCount", afterRows },
+                { "afterTotalRowCount", afterTotalRows }
+            };
         }
 
         public object AddDrawingBalloons(Dictionary<string, object> p)
@@ -3309,6 +3373,118 @@ namespace DshSolidWorks
                 return new Dictionary<string, object> { { "center", center }, { "ok", true } };
             }
             catch (Exception ex) { throw new BridgeError("SYMBOL_FAILED", "绘制投影符号失败：" + ex.Message); }
+        }
+
+        public object AddDrawingCenterlines(Dictionary<string, object> p)
+        {
+            string buildId = Str(p, "buildId", "");
+            BuildState b;
+            if (!builds.TryGetValue(buildId, out b)) throw new BridgeError("NO_BUILD", "找不到工程图批次。");
+            if (b.Kind != "drawing") throw new BridgeError("BAD_REQUEST", "只有工程图批次可以加中心线。");
+            Activate(b);
+            IDrawingDoc drawing = b.Doc as IDrawingDoc;
+            if (drawing == null) throw new BridgeError("NO_DRAWING", "工程图文档不可用。");
+            object[] items = Field(p, "items") == null ? new object[0] : AsArray(Field(p, "items"), "items");
+            try
+            {
+                b.Doc.ClearSelection2(true);
+                ISheet sheet = drawing.GetCurrentSheet() as ISheet;
+                if (sheet != null) drawing.ActivateSheet(sheet.GetName());
+                b.Doc.SketchManager.InsertSketch(true);
+                b.Doc.SketchManager.AddToDB = true;
+                foreach (object rawItem in items)
+                {
+                    Dictionary<string, object> item = Dict(rawItem, "centerline");
+                    double[] from = Point2(Field(item, "from"), "from");
+                    double[] to = Point2(Field(item, "to"), "to");
+                    b.Doc.SketchManager.CreateCenterLine(from[0] / MmPerM, from[1] / MmPerM, 0,
+                        to[0] / MmPerM, to[1] / MmPerM, 0);
+                }
+                b.Doc.SketchManager.AddToDB = false;
+                b.Doc.SketchManager.InsertSketch(true);
+            }
+            catch (Exception ex) { throw new BridgeError("CENTERLINE_FAILED", "绘制中心线失败：" + ex.Message); }
+            return new Dictionary<string, object> { { "count", items.Length }, { "ok", true } };
+        }
+
+        public object FormatDrawingBomHeader(Dictionary<string, object> p)
+        {
+            string buildId = Str(p, "buildId", "");
+            BuildState b;
+            if (!builds.TryGetValue(buildId, out b)) throw new BridgeError("NO_BUILD", "找不到工程图批次。");
+            if (b.Kind != "drawing") throw new BridgeError("BAD_REQUEST", "只有工程图批次可以改 BOM 表头。");
+            Activate(b);
+            IDrawingDoc drawing = b.Doc as IDrawingDoc;
+            ITableAnnotation bom = b.BomTable as ITableAnnotation;
+            if (drawing == null || bom == null) throw new BridgeError("BOM_FAILED", "没有 BOM 表。");
+            double[] position = Point2(Field(p, "position"), "position");
+            int totalRows = bom.RowCount;
+            int dataRows = totalRows - 1;
+            if (dataRows < 2 || bom.ColumnCount < 8)
+                throw new BridgeError("BOM_HEADER_FAILED", "BOM 行列数不符合预期。");
+            List<double> widths = new List<double>();
+            List<double> heights = new List<double>();
+            for (int i = 0; i < bom.ColumnCount; i++) widths.Add(bom.GetColumnWidth(i));
+            double widthSum = 0;
+            for (int i = 0; i < dataRows; i++) heights.Add(bom.GetRowHeight(i));
+            foreach (double width in widths) widthSum += width;
+            TextFormat tableFormat = null;
+            try { tableFormat = bom.GetTextFormat() as TextFormat; } catch { }
+            // The native BOM header is one row; J-5 uses a two-row custom header.
+            // Keep the BOM data, blank its one-row header, and draw the J-5 header
+            // as a separate table exactly over it.
+            for (int c = 0; c < bom.ColumnCount; c++)
+            {
+                try { bom.set_Text(totalRows - 1, c, " "); } catch { }
+            }
+            for (int r = 0; r < dataRows; r++)
+            {
+                try { bom.set_Text(r, 5, " "); } catch { }
+                try { bom.set_Text(r, 6, " "); } catch { }
+            }
+            double dataBottom = position[1] / MmPerM;
+            foreach (double height in heights) dataBottom -= height;
+            TableAnnotation headerTable = null;
+            try
+            {
+                headerTable = drawing.InsertTableAnnotation2(true,
+                    position[0] / MmPerM, dataBottom,
+                    (int)swBOMConfigurationAnchorType_e.swBOMConfigurationAnchor_TopLeft,
+                    "", 2, 8);
+            }
+            catch (Exception ex) { throw new BridgeError("BOM_HEADER_FAILED", "插入 BOM 表头表失败：" + ex.Message); }
+            ITableAnnotation header = headerTable as ITableAnnotation;
+            if (header == null) throw new BridgeError("BOM_HEADER_FAILED", "没有生成 BOM 表头表。");
+            for (int i = 0; i < widths.Count && i < header.ColumnCount; i++)
+                header.SetColumnWidth(i, widths[i], 0);
+            for (int i = 0; i < 2; i++) header.SetRowHeight(i, 0.007, 0);
+            // J-5 style: single columns span the two header rows; mass columns have
+            // 单重/总重 on top and a merged 质量 cell below.
+            for (int c = 0; c < 5; c++) header.MergeCells(0, c, 1, c);
+            header.MergeCells(0, 7, 1, 7);
+            header.MergeCells(1, 5, 1, 6);
+            string[] labels = { "序号", "代号", "名称", "数量", "材料" };
+            for (int c = 0; c < labels.Length; c++) header.set_Text(0, c, labels[c]);
+            header.set_Text(0, 5, "单重");
+            header.set_Text(0, 6, "总重");
+            header.set_Text(1, 5, "质量");
+            header.set_Text(0, 7, "备注");
+            if (tableFormat != null)
+            {
+                for (int r = 0; r < 2; r++)
+                    for (int c = 0; c < 8; c++)
+                    {
+                        try { header.SetCellTextFormat(r, c, false, tableFormat); } catch { }
+                    }
+            }
+            return new Dictionary<string, object>
+            {
+                { "ok", true },
+                { "headerRows", 2 },
+                { "dataRows", dataRows },
+                { "headerTop", dataBottom * MmPerM },
+                { "narrowWidth", widthSum * MmPerM }
+            };
         }
 
         public object AddMate(Dictionary<string, object> p)
@@ -4296,6 +4472,9 @@ namespace DshSolidWorks
             if (method == "add_drawing_notes") return AddDrawingNotes(p);
             if (method == "set_part_material") return SetPartMaterial(p);
             if (method == "add_drawing_projection_symbol") return AddDrawingProjectionSymbol(p);
+            if (method == "add_drawing_centerlines") return AddDrawingCenterlines(p);
+            if (method == "set_drawing_bom_header") return SetDrawingBomHeader(p);
+            if (method == "format_drawing_bom_header") return FormatDrawingBomHeader(p);
             if (method == "finish_build") return FinishBuild(p);
             if (method == "inspect") return Inspect(p);
             if (method == "inspect_part") return InspectPart(p);

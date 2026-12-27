@@ -1046,6 +1046,23 @@ function validateDrawingTitleBlock(raw, ctx) {
   };
 }
 
+function validateDrawingCenterlines(raw, ctx) {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) { ctx.error('centerlines', '必须是数组'); return []; }
+  return raw.map((item, index) => {
+    const at = `centerlines[${index}]`;
+    if (!isRecord(item)) {
+      ctx.error(at, '必须是对象');
+      return { from: [0, 0], to: [0, 0] };
+    }
+    checkKeys(item, ['from', 'to'], at, ctx);
+    return {
+      from: point2(item.from, `${at}.from`, ctx),
+      to: point2(item.to, `${at}.to`, ctx),
+    };
+  });
+}
+
 function validateDrawingChecks(value, ctx) {
   if (!isRecord(value)) { ctx.error('checks', '必须是对象'); return {}; }
   checkKeys(value, ['viewCount', 'sectionCount', 'bomRows', 'balloonCount', 'dimensionCount', 'noteCount'], 'checks', ctx);
@@ -1081,6 +1098,7 @@ function validateDrawing(raw, ctx) {
     if (!viewIds.has(raw.balloons.view)) ctx.error('balloons.view', '必须是已声明的视图 id');
   }
   const titleBlock = validateDrawingTitleBlock(raw.titleBlock, ctx);
+  const centerlines = validateDrawingCenterlines(raw.centerlines, ctx);
   let projectionSymbol = null;
   if (raw.projectionSymbol !== undefined) {
     if (!isRecord(raw.projectionSymbol)) ctx.error('projectionSymbol', '必须是对象');
@@ -1100,6 +1118,7 @@ function validateDrawing(raw, ctx) {
     balloons: { view: raw.balloons?.view || '' },
     titleBlock,
     projectionSymbol,
+    centerlines,
   };
 }
 
@@ -1396,7 +1415,7 @@ export function parseRecipe(raw, options = {}) {
   const allowedTop = [
     'schema', 'type', 'name', 'units', 'summary', 'assumptions', 'parameters',
     'planes', 'features', 'components', 'mates', 'checks', 'outputs',
-    'source', 'template', 'views', 'sections', 'dimensions', 'notes', 'bom', 'balloons', 'titleBlock', 'projectionSymbol',
+    'source', 'template', 'views', 'sections', 'dimensions', 'notes', 'bom', 'balloons', 'titleBlock', 'projectionSymbol', 'centerlines',
   ];
   checkKeys(raw, allowedTop, '', ctx);
   if (raw.schema !== 1) ctx.error('schema', '必须是 1');
